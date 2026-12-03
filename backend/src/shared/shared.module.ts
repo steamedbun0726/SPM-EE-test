@@ -8,10 +8,14 @@ import { Reservation } from '../database/entities/reservation.entity';
 import { Notification } from '../database/entities/notification.entity';
 import { AuditLog } from '../database/entities/audit-log.entity';
 import { SystemConfig } from '../database/entities/system-config.entity';
+import { User } from '../database/entities/user.entity';
 import { SpacesService } from './spaces/spaces.service';
 import { SpacesController } from './spaces/spaces.controller';
 import { SeatStateService } from './spaces/seat-state.service';
 import { NotificationsService } from './notifications/notifications.service';
+import { PushService } from './notifications/push.service';
+import { EmailChannel } from './notifications/channels/email.channel';
+import { WechatChannel } from './notifications/channels/wechat.channel';
 import { NotificationsController } from './notifications/notifications.controller';
 import { AuditService } from './audit/audit.service';
 import { AuditController } from './audit/audit.controller';
@@ -34,12 +38,16 @@ import { RbacModule } from './rbac/rbac.module';
       Notification,
       AuditLog,
       SystemConfig,
+      User,
     ]),
   ],
   providers: [
     SpacesService,
     SeatStateService,
     NotificationsService,
+    EmailChannel,
+    WechatChannel,
+    PushService,
     AuditService,
     SystemConfigService,
     { provide: APP_INTERCEPTOR, useClass: AuditInterceptor },
@@ -49,6 +57,7 @@ import { RbacModule } from './rbac/rbac.module';
     SpacesService,
     SeatStateService,
     NotificationsService,
+    PushService,
     AuditService,
     SystemConfigService,
     // 转出 RbacModule 而非单个 provider：Nest 要求 export 的 token 必须位于本模块
