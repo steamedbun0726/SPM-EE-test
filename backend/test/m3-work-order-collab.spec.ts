@@ -398,6 +398,29 @@ describe('M3 工单协作与治理（二期）', () => {
     await expect(service.resolveAppeal(wo.id, 5, 'upheld')).rejects.toThrow(ConflictException);
   });
 
+  it('待裁决申诉队列：只包含未裁决的工单，已裁决的不出现', async () => {
+    const pending = await service.report(1, { title: '待裁决的水管', targetType: 'other' });
+    await service.dispatch(pending.id, 99, 1);
+    await service.startWork(pending.id, 99);
+    await service.complete(pending.id, 99, { resolutionNote: '已换管并试压' });
+    await service.accept(pending.id, 1, { result: 'fail', comment: '仍渗漏' });
+    await service.appeal(pending.id, 99, '试压记录正常');
+
+    const done = await service.report(1, { title: '已裁决的水管', targetType: 'other' });
+    await service.dispatch(done.id, 99, 1);
+    await service.startWork(done.id, 99);
+    await service.complete(done.id, 99, { resolutionNote: '已换管并试压' });
+    await service.accept(done.id, 1, { result: 'fail', comment: '仍渗漏' });
+    await service.appeal(done.id, 99, '已复测');
+    await service.resolveAppeal(done.id, 5, 'upheld');
+
+    const queue = await service.listPendingAppeals();
+    const ids = queue.map((w) => w.id);
+    expect(ids).toContain(pending.id);
+    expect(ids).not.toContain(done.id);
+    expect(queue.every((w) => w.appealAt != null && w.appealResult == null)).toBe(true);
+  });
+
   // ===== M3-23 超时预警 =====
 
   it('剩余时限不足 20% 时发预警且只发一次；派单/维修中才预警', async () => {

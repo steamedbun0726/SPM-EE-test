@@ -3,6 +3,7 @@ import { onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { mine, accept, cancel } from '@/api/m3'
 import { useWorkOrderMeta } from '@/composables/useWorkOrderMeta'
+import WorkOrderTimelineDrawer from './WorkOrderTimelineDrawer.vue'
 import type { WorkOrder, WorkOrderStatus, WorkOrderTargetType } from '@/api/types'
 
 const { ensureLoaded: ensureMeta, categoryLabel } = useWorkOrderMeta()
@@ -42,6 +43,15 @@ const cancelReason = ref('')
 // 详情弹窗
 const detailVisible = ref(false)
 const detail = ref<WorkOrder | null>(null)
+
+// 事件时间线抽屉（M3-08 / M3-20）
+const timelineVisible = ref(false)
+const timelineTarget = ref<WorkOrder | null>(null)
+
+function openTimeline(row: WorkOrder) {
+  timelineTarget.value = row
+  timelineVisible.value = true
+}
 
 function formatTime(value: string | Date | null) {
   if (!value) return '-'
@@ -154,7 +164,7 @@ onMounted(() => {
         <el-table-column label="上报时间" width="170">
           <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="150" fixed="right">
+        <el-table-column label="操作" width="220" fixed="right">
           <template #default="{ row }">
             <el-button v-if="row.status === 'completed'" type="success" size="small" @click.stop="openAccept(row)">
               验收评价
@@ -169,6 +179,7 @@ onMounted(() => {
               取消
             </el-button>
             <el-button type="primary" size="small" link @click.stop="openDetail(row)">详情</el-button>
+            <el-button type="info" size="small" link @click.stop="openTimeline(row)">时间线</el-button>
           </template>
         </el-table-column>
         <template #empty>
@@ -276,9 +287,16 @@ onMounted(() => {
         <el-descriptions-item label="取消原因" :span="2">{{ detail.cancelReason || '-' }}</el-descriptions-item>
       </el-descriptions>
       <template #footer>
+        <el-button v-if="detail" @click="openTimeline(detail)">查看时间线</el-button>
         <el-button type="primary" @click="detailVisible = false">关闭</el-button>
       </template>
     </el-dialog>
+
+    <WorkOrderTimelineDrawer
+      v-model="timelineVisible"
+      :work-order-id="timelineTarget?.id ?? null"
+      :work-order-no="timelineTarget?.workOrderNo"
+    />
   </div>
 </template>
 

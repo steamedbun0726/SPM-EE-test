@@ -162,6 +162,11 @@ export function revisits(): Promise<WorkOrder[]> {
   return http.get('/m3/work-orders/revisits').then((r) => r.data)
 }
 
+/** 待裁决申诉队列：GET /m3/work-orders/appeals（权限 workorder.manage） */
+export function appeals(): Promise<WorkOrder[]> {
+  return http.get('/m3/work-orders/appeals').then((r) => r.data)
+}
+
 /** 疑似设备老化清单：GET /m3/work-orders/degraded（权限 workorder.dispatch） */
 export function degraded(): Promise<WorkOrder[]> {
   return http.get('/m3/work-orders/degraded').then((r) => r.data)

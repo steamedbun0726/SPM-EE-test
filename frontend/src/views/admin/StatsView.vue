@@ -2,8 +2,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { listSpaces, occupancyStats } from '@/api/admin'
 import { stats as m1Stats } from '@/api/m1'
-import { stats as m3Stats } from '@/api/m3'
-import type { Space, WorkOrderStats } from '@/api/types'
+import { stats as m3Stats, technicians as m3Technicians } from '@/api/m3'
+import type { Space, TechnicianWorkload, WorkOrderStats } from '@/api/types'
 
 /** GET /spaces 返回带 seatCount 的空间 */
 interface SpaceRow extends Space {
@@ -41,6 +41,9 @@ const m1Rows = ref<M1StatsRow[] | null>(null)
 const m3 = ref<WorkOrderStats | null>(null)
 const m3Loading = ref(false)
 
+/** 维修员负载与技能画像（M3-26）：数据来自 GET /m3/work-orders/technicians */
+const techRows = ref<TechnicianWorkload[] | null>(null)
+
 const totalSeats = computed(() => spaces.value.reduce((sum, s) => sum + s.seatCount, 0))
 const bookedTotal = computed(() => rows.value.reduce((sum, r) => sum + r.bookedNow, 0))
 
@@ -76,6 +79,14 @@ async function loadM3() {
   }
 }
 
+async function loadTechnicians() {
+  try {
+    techRows.value = await m3Technicians()
+  } catch {
+    techRows.value = null
+  }
+}
+
 async function load() {
   loading.value = true
   try {
@@ -95,6 +106,7 @@ async function load() {
 onMounted(() => {
   load()
   loadM3()
+  loadTechnicians()
 })
 </script>
 
@@ -261,6 +273,40 @@ onMounted(() => {
         </el-collapse-item>
       </el-collapse>
     </el-card>
+
+    <!-- 维修员负载与技能画像（M3-26）：派单参考 -->
+    <el-card v-if="techRows" shadow="never" class="m3-card">
+      <template #header>
+        <div class="m3-header">
+          <span>维修员负载与技能画像</span>
+          <span class="m3-range">在手工单含已派单与维修中，修复时长不含挂起</span>
+        </div>
+      </template>
+      <el-table :data="techRows" border stripe size="small">
+        <el-table-column prop="name" label="维修员" min-width="100" />
+        <el-table-column prop="department" label="部门" min-width="120" />
+        <el-table-column prop="activeCount" label="在手工单" width="90" />
+        <el-table-column prop="urgentCount" label="其中紧急" width="90" />
+        <el-table-column prop="completedCount" label="历史完成" width="90" />
+        <el-table-column label="平均评分" width="90">
+          <template #default="{ row }">{{ row.avgRating ?? '-' }}</template>
+        </el-table-column>
+        <el-table-column label="平均修复" width="90">
+          <template #default="{ row }">{{ fmtHours(row.avgHandleHours) }}</template>
+        </el-table-column>
+        <el-table-column label="高频分类" min-width="180">
+          <template #default="{ row }">
+            <span v-if="!row.topCategories.length">-</span>
+            <span v-for="c in row.topCategories" :key="c.category" class="skill-tag">
+              {{ c.name }} {{ c.count }}
+            </span>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="暂无具备工单处理权限的维修员" :image-size="50" />
+        </template>
+      </el-table>
+    </el-card>
   </div>
 </template>
 
@@ -360,5 +406,15 @@ onMounted(() => {
 .def-key {
   color: #909399;
   margin-right: 6px;
+}
+
+.skill-tag {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: #f4f4f5;
+  color: #606266;
+  font-size: 11px;
 }
 </style>

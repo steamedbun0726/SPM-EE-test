@@ -1,9 +1,23 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 import { listSpaces, listUsers } from '@/api/admin'
-import { listAll } from '@/api/m3'
+import {
+  listAll,
+  appeals,
+  revisits,
+  resolveAppeal,
+  handleRevisit,
+} from '@/api/m3'
 import { useWorkOrderMeta } from '@/composables/useWorkOrderMeta'
-import type { PaginatedWorkOrders, Space, User, WorkOrderListParams } from '@/api/types'
+import WorkOrderTimelineDrawer from './WorkOrderTimelineDrawer.vue'
+import type {
+  PaginatedWorkOrders,
+  Space,
+  User,
+  WorkOrder,
+  WorkOrderListParams,
+} from '@/api/types'
 
 /**
  * 工单台账（M3-16）。
@@ -34,6 +48,30 @@ const filter = reactive({
 
 const page = ref(1)
 const pageSize = ref(20)
+
+// 管理队列（M3-22 申诉终裁 / M3-27 低分回访）
+const appealList = ref<WorkOrder[]>([])
+const revisitList = ref<WorkOrder[]>([])
+const manageLoading = ref(false)
+const submitting = ref(false)
+
+const resolveVisible = ref(false)
+const resolveTarget = ref<WorkOrder | null>(null)
+const resolveResult = ref<'upheld' | 'overturned'>('upheld')
+const resolveNote = ref('')
+
+const revisitVisible = ref(false)
+const revisitTarget = ref<WorkOrder | null>(null)
+const revisitNote = ref('')
+
+// 时间线抽屉（M3-08 / M3-20）
+const timelineVisible = ref(false)
+const timelineTarget = ref<WorkOrder | null>(null)
+
+function openTimeline(row: WorkOrder) {
+  timelineTarget.value = row
+  timelineVisible.value = true
+}
 
 function formatTime(value: string | Date | null) {
   if (!value) return '-'
@@ -108,6 +146,73 @@ async function loadOptions() {
   }
 }
 
+/** 两个管理队列都要 workorder.manage；无权限时静默为空，不打断台账查询 */
+async function loadManage() {
+  manageLoading.value = true
+  try {
+    appealList.value = await appeals()
+  } catch {
+    appealList.value = []
+  }
+  try {
+    revisitList.value = await revisits()
+  } catch {
+    revisitList.value = []
+  }
+  manageLoading.value = false
+}
+
+function openResolve(row: WorkOrder) {
+  resolveTarget.value = row
+  resolveResult.value = 'upheld'
+  resolveNote.value = ''
+  resolveVisible.value = true
+}
+
+async function confirmResolve() {
+  if (!resolveTarget.value) return
+  submitting.value = true
+  try {
+    await resolveAppeal(resolveTarget.value.id, {
+      result: resolveResult.value,
+      note: resolveNote.value.trim() || undefined,
+    })
+    ElMessage.success(resolveResult.value === 'overturned' ? '申诉成立，工单视同验收通过' : '申诉不成立，维持返工')
+    resolveVisible.value = false
+    loadManage()
+    load()
+  } catch {
+    /* 拦截器已统一提示 */
+  } finally {
+    submitting.value = false
+  }
+}
+
+function openRevisit(row: WorkOrder) {
+  revisitTarget.value = row
+  revisitNote.value = ''
+  revisitVisible.value = true
+}
+
+async function confirmRevisit() {
+  if (!revisitTarget.value) return
+  if (!revisitNote.value.trim()) {
+    ElMessage.warning('请填写回访处置说明')
+    return
+  }
+  submitting.value = true
+  try {
+    await handleRevisit(revisitTarget.value.id, revisitNote.value.trim())
+    ElMessage.success('回访已登记')
+    revisitVisible.value = false
+    loadManage()
+  } catch {
+    /* 拦截器已统一提示 */
+  } finally {
+    submitting.value = false
+  }
+}
+
 /** 维修员优先，没有角色信息时展示全部用户 */
 const maintainers = computed(() => {
   const withRole = users.value.filter((u) => (u.roles ?? []).some((r) => r.code === 'maintenance'))
@@ -120,6 +225,7 @@ onMounted(() => {
   ensureMeta()
   loadOptions()
   load()
+  loadManage()
 })
 </script>
 
@@ -219,6 +325,11 @@ onMounted(() => {
             <span v-else>-</span>
           </template>
         </el-table-column>
+        <el-table-column label="操作" width="90" fixed="right">
+          <template #default="{ row }">
+            <el-button type="info" size="small" link @click="openTimeline(row)">时间线</el-button>
+          </template>
+        </el-table-column>
         <template #empty>
           <el-empty description="没有符合条件的工单" :image-size="70" />
         </template>
@@ -230,6 +341,117 @@ onMounted(() => {
           layout="total, sizes, prev, pager, next, jumper" />
       </div>
     </el-card>
+
+    <el-card v-loading="manageLoading" shadow="never" class="manage-card">
+      <template #header>
+        <div class="card-header">
+          <span>申诉待裁决</span>
+          <span class="card-sub">维修员申诉由管理员终裁，成立则视同验收通过</span>
+        </div>
+      </template>
+      <el-table :data="appealList" stripe>
+        <el-table-column prop="workOrderNo" label="工单号" width="150" />
+        <el-table-column prop="title" label="标题" min-width="150" show-overflow-tooltip />
+        <el-table-column label="申诉理由" min-width="180" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.appealReason || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="提出时间" width="160">
+          <template #default="{ row }">{{ formatTime(row.appealAt) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="180" fixed="right">
+          <template #default="{ row }">
+            <el-button type="primary" size="small" @click="openResolve(row)">裁决</el-button>
+            <el-button type="info" size="small" link @click="openTimeline(row)">时间线</el-button>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="当前没有待裁决的申诉" :image-size="60" />
+        </template>
+      </el-table>
+    </el-card>
+
+    <el-card v-loading="manageLoading" shadow="never" class="manage-card">
+      <template #header>
+        <div class="card-header">
+          <span>低分回访待处理</span>
+          <span class="card-sub">验收评分 ≤2 星自动进入队列，处置后留痕</span>
+        </div>
+      </template>
+      <el-table :data="revisitList" stripe>
+        <el-table-column prop="workOrderNo" label="工单号" width="150" />
+        <el-table-column prop="title" label="标题" min-width="150" show-overflow-tooltip />
+        <el-table-column label="评分" width="80">
+          <template #default="{ row }">{{ row.rating ?? '-' }}</template>
+        </el-table-column>
+        <el-table-column label="评语" min-width="180" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.ratingComment || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="180" fixed="right">
+          <template #default="{ row }">
+            <el-button type="warning" size="small" @click="openRevisit(row)">登记回访</el-button>
+            <el-button type="info" size="small" link @click="openTimeline(row)">时间线</el-button>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="当前没有待处理的回访" :image-size="60" />
+        </template>
+      </el-table>
+    </el-card>
+
+    <el-dialog v-model="resolveVisible" title="申诉裁决" width="460">
+      <el-alert
+        v-if="resolveTarget"
+        type="info"
+        :closable="false"
+        show-icon
+        class="dialog-tip"
+        :title="`工单 ${resolveTarget.workOrderNo}（${resolveTarget.title}）`"
+        :description="`申诉理由：${resolveTarget.appealReason || '未填写'}`"
+      />
+      <el-form label-width="80px">
+        <el-form-item label="裁决结果" required>
+          <el-radio-group v-model="resolveResult">
+            <el-radio value="upheld">不成立，维持返工</el-radio>
+            <el-radio value="overturned">成立，视同验收通过</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="说明">
+          <el-input v-model="resolveNote" type="textarea" :rows="3" maxlength="500" show-word-limit
+            placeholder="补充裁决依据，选填" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="resolveVisible = false">取消</el-button>
+        <el-button type="primary" :loading="submitting" @click="confirmResolve">提交裁决</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="revisitVisible" title="登记回访处置" width="440">
+      <el-alert
+        v-if="revisitTarget"
+        type="warning"
+        :closable="false"
+        show-icon
+        class="dialog-tip"
+        :title="`工单 ${revisitTarget.workOrderNo}：${revisitTarget.rating ?? '-'} 星 · ${revisitTarget.ratingComment || '无评语'}`"
+      />
+      <el-form label-width="90px">
+        <el-form-item label="处置说明" required>
+          <el-input v-model="revisitNote" type="textarea" :rows="3" maxlength="500" show-word-limit
+            placeholder="例如：已电话回访并安排重新保洁" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="revisitVisible = false">取消</el-button>
+        <el-button type="primary" :loading="submitting" @click="confirmRevisit">确认登记</el-button>
+      </template>
+    </el-dialog>
+
+    <WorkOrderTimelineDrawer
+      v-model="timelineVisible"
+      :work-order-id="timelineTarget?.id ?? null"
+      :work-order-no="timelineTarget?.workOrderNo"
+    />
   </div>
 </template>
 
@@ -255,5 +477,24 @@ onMounted(() => {
   display: flex;
   justify-content: flex-end;
   margin-top: 14px;
+}
+
+.manage-card {
+  margin-top: 16px;
+}
+
+.card-header {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.card-sub {
+  font-size: 12px;
+  color: #909399;
+}
+
+.dialog-tip {
+  margin-bottom: 16px;
 }
 </style>

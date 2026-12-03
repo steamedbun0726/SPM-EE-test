@@ -8,8 +8,10 @@ import {
   updateEta,
   requestHold,
   resume,
+  appeal,
 } from '@/api/m3'
 import { useWorkOrderMeta } from '@/composables/useWorkOrderMeta'
+import WorkOrderTimelineDrawer from './WorkOrderTimelineDrawer.vue'
 import type { WorkOrder, WorkOrderStatus } from '@/api/types'
 
 const { ensureLoaded: ensureMeta, categoryLabel, priorityLabel, meta } = useWorkOrderMeta()
@@ -156,6 +158,47 @@ async function submitComplete() {
   }
 }
 
+/* ===== 申诉（M3-22）：仅验收不通过后的返工状态可提交 ===== */
+
+const appealVisible = ref(false)
+const appealTarget = ref<WorkOrder | null>(null)
+const appealReason = ref('')
+
+function openAppeal(row: WorkOrder) {
+  appealTarget.value = row
+  appealReason.value = ''
+  appealVisible.value = true
+}
+
+async function submitAppeal() {
+  if (!appealTarget.value) return
+  if (!appealReason.value.trim()) {
+    ElMessage.warning('请填写申诉理由')
+    return
+  }
+  operating.value = true
+  try {
+    await appeal(appealTarget.value.id, appealReason.value.trim())
+    ElMessage.success('申诉已提交，等待管理员裁决')
+    appealVisible.value = false
+    load()
+  } catch {
+    /* 拦截器已统一提示 */
+  } finally {
+    operating.value = false
+  }
+}
+
+/* ===== 事件时间线抽屉（M3-08 / M3-20） ===== */
+
+const timelineVisible = ref(false)
+const timelineTarget = ref<WorkOrder | null>(null)
+
+function openTimeline(row: WorkOrder) {
+  timelineTarget.value = row
+  timelineVisible.value = true
+}
+
 /* ===== 挂起申请与恢复 ===== */
 
 const holdVisible = ref(false)
@@ -257,7 +300,7 @@ onMounted(() => {
         <el-table-column label="预计恢复" width="160">
           <template #default="{ row }">{{ formatTime(row.etaAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="230" fixed="right">
+        <el-table-column label="操作" width="310" fixed="right">
           <template #default="{ row }">
             <el-button
               v-if="row.status === 'dispatched'"
@@ -304,6 +347,16 @@ onMounted(() => {
             >
               预计恢复
             </el-button>
+            <el-button
+              v-if="row.status === 'in_progress' && row.reopenCount > 0 && !row.appealAt"
+              link
+              type="danger"
+              size="small"
+              @click="openAppeal(row)"
+            >
+              申诉
+            </el-button>
+            <el-button type="info" size="small" link @click="openTimeline(row)">时间线</el-button>
             <span
               v-if="row.status !== 'dispatched' && row.status !== 'in_progress' && row.status !== 'on_hold'"
               class="muted"
@@ -394,6 +447,40 @@ onMounted(() => {
         <el-button type="primary" :loading="operating" @click="submitEta">保存并通知</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="appealVisible" title="申诉验收结论" width="460px">
+      <el-alert
+        v-if="appealTarget"
+        type="warning"
+        :closable="false"
+        show-icon
+        class="appeal-alert"
+        :title="`工单 ${appealTarget.workOrderNo}（${appealTarget.title}）`"
+        description="申诉由物业管理员裁决。成立则视同验收通过；不成立则继续返工。"
+      />
+      <el-form label-width="80px">
+        <el-form-item label="申诉理由" required>
+          <el-input
+            v-model="appealReason"
+            type="textarea"
+            :rows="3"
+            maxlength="500"
+            show-word-limit
+            placeholder="说明为什么认为维修合格，例如复测记录、现场照片等"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="appealVisible = false">取消</el-button>
+        <el-button type="danger" :loading="operating" @click="submitAppeal">提交申诉</el-button>
+      </template>
+    </el-dialog>
+
+    <WorkOrderTimelineDrawer
+      v-model="timelineVisible"
+      :work-order-id="timelineTarget?.id ?? null"
+      :work-order-no="timelineTarget?.workOrderNo"
+    />
   </div>
 </template>
 
@@ -440,7 +527,8 @@ onMounted(() => {
   margin-bottom: 8px;
 }
 
-.hold-alert {
+.hold-alert,
+.appeal-alert {
   margin-bottom: 14px;
 }
 </style>

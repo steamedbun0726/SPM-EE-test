@@ -407,6 +407,13 @@ export class WorkOrdersController {
     return this.workOrdersService.listRevisits();
   }
 
+  /** 待裁决申诉队列（M3-22） */
+  @Get('appeals')
+  @Permissions('workorder.manage')
+  appeals() {
+    return this.workOrdersService.listPendingAppeals();
+  }
+
   /** 疑似设备老化清单（M3-25） */
   @Get('degraded')
   @Permissions('workorder.dispatch')

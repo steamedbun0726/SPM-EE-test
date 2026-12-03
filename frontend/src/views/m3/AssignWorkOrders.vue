@@ -2,8 +2,18 @@
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { listUsers } from '@/api/admin'
-import { pending, dispatch, holds, confirmHold, resume } from '@/api/m3'
+import {
+  pending,
+  dispatch,
+  holds,
+  confirmHold,
+  resume,
+  listAll,
+  reassign,
+  degraded,
+} from '@/api/m3'
 import { useWorkOrderMeta } from '@/composables/useWorkOrderMeta'
+import WorkOrderTimelineDrawer from './WorkOrderTimelineDrawer.vue'
 import type { User, WorkOrder } from '@/api/types'
 
 const { ensureLoaded: ensureMeta, categoryLabel, priorityLabel } = useWorkOrderMeta()
@@ -23,6 +33,26 @@ const dispatchVisible = ref(false)
 const dispatchTarget = ref<WorkOrder | null>(null)
 const assigneeId = ref<number>()
 const submitting = ref(false)
+
+// 已派单工单（M3-09 改派）
+const assigned = ref<WorkOrder[]>([])
+const assignedLoading = ref(false)
+const reassignVisible = ref(false)
+const reassignTarget = ref<WorkOrder | null>(null)
+const reassignTo = ref<number>()
+const reassignReason = ref('')
+
+// 疑似设备老化（M3-25）
+const degradedList = ref<WorkOrder[]>([])
+
+// 时间线抽屉（M3-08 / M3-20）
+const timelineVisible = ref(false)
+const timelineTarget = ref<WorkOrder | null>(null)
+
+function openTimeline(row: WorkOrder) {
+  timelineTarget.value = row
+  timelineVisible.value = true
+}
 
 function formatTime(value: string | Date | null) {
   if (!value) return '-'
@@ -44,6 +74,11 @@ const maintainers = computed(() => {
   return withRole.length ? withRole : users.value
 })
 
+/** 改派候选：排除当前维修员，避免提交后拿到「无需改派」的 400 */
+const reassignCandidates = computed(() =>
+  maintainers.value.filter((u) => u.id !== reassignTarget.value?.assigneeId),
+)
+
 function userLabel(u: User) {
   return `${u.name}（${u.username}${u.department ? ` · ${u.department}` : ''}）`
 }
@@ -58,6 +93,28 @@ async function load() {
     loading.value = false
   }
   loadHolds()
+  loadAssigned()
+  loadDegraded()
+}
+
+async function loadAssigned() {
+  assignedLoading.value = true
+  try {
+    const res = await listAll({ status: 'dispatched,in_progress', sort: 'slaAsc', pageSize: 100 })
+    assigned.value = res.items
+  } catch {
+    assigned.value = []
+  } finally {
+    assignedLoading.value = false
+  }
+}
+
+async function loadDegraded() {
+  try {
+    degradedList.value = await degraded()
+  } catch {
+    degradedList.value = []
+  }
 }
 
 async function loadHolds() {
@@ -98,6 +155,37 @@ async function confirmDispatch() {
     await dispatch(dispatchTarget.value.id, { assigneeId: assigneeId.value })
     ElMessage.success('已派单，等待维修员接单')
     dispatchVisible.value = false
+    load()
+  } catch {
+    /* 拦截器已统一提示 */
+  } finally {
+    submitting.value = false
+  }
+}
+
+/** 改派：工单号与状态不变，只更换维修员并留痕 */
+function openReassign(row: WorkOrder) {
+  reassignTarget.value = row
+  reassignTo.value = undefined
+  reassignReason.value = ''
+  reassignVisible.value = true
+  if (!users.value.length) loadUsers()
+}
+
+async function confirmReassign() {
+  if (!reassignTarget.value) return
+  if (!reassignTo.value) {
+    ElMessage.warning('请选择新的维修员')
+    return
+  }
+  submitting.value = true
+  try {
+    await reassign(reassignTarget.value.id, {
+      assigneeId: reassignTo.value,
+      reason: reassignReason.value.trim() || undefined,
+    })
+    ElMessage.success('已改派，工单号与状态保持不变')
+    reassignVisible.value = false
     load()
   } catch {
     /* 拦截器已统一提示 */
@@ -220,6 +308,72 @@ onMounted(() => {
       </el-table>
     </el-card>
 
+    <el-card shadow="never" class="assigned-card">
+      <template #header>
+        <div class="card-header">
+          <span>已派单工单（改派）</span>
+          <span class="card-sub">改派只更换维修员，工单号、状态与 SLA 时限不变</span>
+        </div>
+      </template>
+      <el-table v-loading="assignedLoading" :data="assigned" stripe>
+        <el-table-column prop="workOrderNo" label="工单号" width="150" />
+        <el-table-column prop="title" label="标题" min-width="150" show-overflow-tooltip />
+        <el-table-column label="分类" width="110">
+          <template #default="{ row }">{{ categoryLabel(row.category) }}</template>
+        </el-table-column>
+        <el-table-column label="当前维修员" width="120">
+          <template #default="{ row }">
+            {{ users.find((u) => u.id === row.assigneeId)?.name || `#${row.assigneeId ?? '-'}` }}
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="100">
+          <template #default="{ row }">{{ row.status === 'dispatched' ? '已派单' : '维修中' }}</template>
+        </el-table-column>
+        <el-table-column label="SLA 截止" width="160">
+          <template #default="{ row }">{{ formatTime(row.slaDeadline) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="140" fixed="right">
+          <template #default="{ row }">
+            <el-button type="warning" size="small" @click="openReassign(row)">改派</el-button>
+            <el-button type="info" size="small" link @click="openTimeline(row)">时间线</el-button>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="当前没有已派单的工单" :image-size="60" />
+        </template>
+      </el-table>
+    </el-card>
+
+    <el-card shadow="never" class="degraded-card">
+      <template #header>
+        <div class="card-header">
+          <span>疑似设备老化</span>
+          <span class="card-sub">同空间同分类 30 天内报修 ≥3 次，派单时可优先安排现场排查</span>
+        </div>
+      </template>
+      <el-table :data="degradedList" stripe>
+        <el-table-column prop="workOrderNo" label="工单号" width="150" />
+        <el-table-column prop="title" label="标题" min-width="160" show-overflow-tooltip />
+        <el-table-column label="分类" width="110">
+          <template #default="{ row }">{{ categoryLabel(row.category) }}</template>
+        </el-table-column>
+        <el-table-column label="空间 ID" width="90">
+          <template #default="{ row }">{{ row.spaceId ?? '-' }}</template>
+        </el-table-column>
+        <el-table-column label="上报时间" width="160">
+          <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="100" fixed="right">
+          <template #default="{ row }">
+            <el-button type="info" size="small" link @click="openTimeline(row)">时间线</el-button>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="当前没有疑似设备老化的工单" :image-size="60" />
+        </template>
+      </el-table>
+    </el-card>
+
     <el-card shadow="never" class="hold-card">
       <template #header>
         <div class="card-header">
@@ -304,6 +458,45 @@ onMounted(() => {
         <el-button type="primary" :loading="submitting" @click="confirmDispatch">确认派单</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="reassignVisible" title="改派工单" width="460">
+      <el-alert
+        v-if="reassignTarget"
+        type="info"
+        :closable="false"
+        show-icon
+        class="dialog-tip"
+        :title="`工单 ${reassignTarget.workOrderNo}（${reassignTarget.title}）`"
+        description="改派后工单号与状态不变，新维修员会收到站内通知；原维修员不再保有处理权限。"
+      />
+      <el-form label-width="80px" class="dialog-form">
+        <el-form-item label="新维修员" required>
+          <el-select v-model="reassignTo" placeholder="请选择新维修员" style="width: 100%" filterable>
+            <el-option v-for="u in reassignCandidates" :key="u.id" :label="userLabel(u)" :value="u.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="改派原因">
+          <el-input
+            v-model="reassignReason"
+            type="textarea"
+            :rows="2"
+            maxlength="200"
+            show-word-limit
+            placeholder="选填，会写入事件时间线"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="reassignVisible = false">取消</el-button>
+        <el-button type="warning" :loading="submitting" @click="confirmReassign">确认改派</el-button>
+      </template>
+    </el-dialog>
+
+    <WorkOrderTimelineDrawer
+      v-model="timelineVisible"
+      :work-order-id="timelineTarget?.id ?? null"
+      :work-order-no="timelineTarget?.workOrderNo"
+    />
   </div>
 </template>
 
@@ -329,6 +522,8 @@ onMounted(() => {
   margin-bottom: 16px;
 }
 
+.assigned-card,
+.degraded-card,
 .hold-card {
   margin-top: 16px;
 }

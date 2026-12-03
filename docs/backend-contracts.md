@@ -255,6 +255,20 @@ GET  /api/m3/work-orders  → listAll
 既有 `/mine`、`/pending`、`/assignments` 三个队列接口**保持不变**：它们各自带着业务排序与固定语义，
 台账是叠加的全量检索入口，不替代队列。
 
+### v1.4 新增路由：待裁决申诉队列（M3-22）
+
+```
+GET  /api/m3/work-orders/appeals  → listPendingAppeals
+     权限：workorder.manage
+     筛选：appealAt IS NOT NULL AND appealResult IS NULL
+     排序：appealAt 升序（先提出的先裁决）
+     返回：WorkOrderView[]
+```
+
+此前管理员要裁决申诉只能靠台账关键字翻找，没有稳定的队列入口；该路由补齐后，
+前端台账页的「申诉待裁决」卡片直接消费它。已裁决的申诉立即从队列消失，
+不需要前端维护已处理 id 集合。
+
 ## 模块文件组织
 
 ```

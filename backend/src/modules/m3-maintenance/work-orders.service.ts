@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, LessThan, Like, MoreThanOrEqual, Repository } from 'typeorm';
+import { In, IsNull, LessThan, Like, MoreThanOrEqual, Not, Repository } from 'typeorm';
 import {
   WorkOrder,
   WorkOrderPriority,
@@ -1684,6 +1684,20 @@ export class WorkOrdersService {
     const rows = await this.workOrderRepo.find({
       where: { revisitRequired: true, revisitHandled: false },
       order: { id: 'ASC' },
+    });
+    return this.toViewList(rows);
+  }
+
+  /**
+   * 待裁决申诉队列：只返回已提出、尚未裁决的工单（M3-22）。
+   *
+   * 有独立的队列接口，前端才有稳定的入口。让管理端从台账里按关键字翻找
+   * 「appealAt 非空且 appealResult 为空」既不可靠，也没法分页。
+   */
+  async listPendingAppeals(): Promise<WorkOrderView[]> {
+    const rows = await this.workOrderRepo.find({
+      where: { appealAt: Not(IsNull()), appealResult: IsNull() },
+      order: { appealAt: 'ASC' },
     });
     return this.toViewList(rows);
   }
