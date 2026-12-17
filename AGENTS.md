@@ -17,12 +17,15 @@
 
 | 模块 | 职责 | 后端目录 |
 |------|------|----------|
-| D 公共层 | RBAC 身份/权限、空间与座位主数据、通知服务、操作审计 | `backend/src/shared/*` |
-| M1 | 自习座位预约：搜索/预约/签到/违约/历史复用 | `backend/src/modules/m1-seats/*` |
-| M2 | 整教室预约与审批：申请/多级审批/超时撤销 | `backend/src/modules/m2-rooms/*` |
-| M3 | 物业报修工单：上报/派单/维修/超时升级/验收评价 | `backend/src/modules/m3-maintenance/*` |
+| P0 公共层 | RBAC 身份/权限、空间与座位主数据、座位状态写回、通知服务、操作审计、系统配置（独立模块，不拆分到个人） | `backend/src/shared/*` |
+| WF-1 咨询 | 智能问答（查空座/查预约/查工单/规则答疑）+ 人工工单兜底 | `backend/src/modules/wf-consult/*` |
+| M1 | 自习座位预约：搜索/预约/签到/违约/历史复用（对应 WF-2/WF-3） | `backend/src/modules/m1-seats/*` |
+| M2 | 整教室预约与审批：申请/多级审批/超时撤销（对应 WF-4） | `backend/src/modules/m2-rooms/*` |
+| M3 | 物业报修工单：上报/派单/维修/超时升级/验收评价（对应 WF-5） | `backend/src/modules/m3-maintenance/*` |
 
-前端对应目录：`frontend/src/views/m1-seats`、`m2-rooms`、`m3-maintenance`、`admin`。
+工作流编号、模块归属与开发顺序见 `docs/workflows.md`；公共层对外契约见 `docs/public-contracts.md`。
+
+前端对应目录：`frontend/src/views/m1`、`m2`、`m3`、`consult`、`admin`。
 
 ## 3. 架构与集成约束（必须遵守）
 
@@ -56,7 +59,7 @@
 
 ## 7. 给 AI 助手的指令
 
-- 先看需求基线 `docs/requirements.md`，再动手。
+- 先看需求基线 `docs/requirements.md`，再看工作流划分 `docs/workflows.md` 与公共层契约 `docs/public-contracts.md`，然后动手。
 - 先出方案再实现：涉及架构、数据模型、跨模块影响的变更，先写方案（可在对话中说明或写 ADR），经确认后实现。
 - 完成任务后自测：能跑测试就跑测试，能启动就启动验证。
 - 变更需人工验收后提交；不产生无法审查的大批量变更。
