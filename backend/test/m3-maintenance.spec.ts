@@ -1,7 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { TypeOrmModule, getRepositoryToken } from '@nestjs/typeorm';
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, In, Repository } from 'typeorm';
 
 import { M3MaintenanceModule } from '../src/modules/m3-maintenance/m3-maintenance.module';
 import { WorkOrdersService } from '../src/modules/m3-maintenance/work-orders.service';
@@ -220,5 +220,61 @@ describe('M3 物业报修工单', () => {
     await expect(service.accept(wo.id, 1)).rejects.toThrow(ConflictException);
     // 已验收不可取消
     await expect(service.cancel(wo.id, 1, { reason: 'x' })).rejects.toThrow(ConflictException);
+  });
+
+  // ===== C-3.1 多工单并存：只有最后一条验收后才能恢复座位 =====
+  describe('同空间多工单并存的恢复条件', () => {
+    /**
+     * 两条同空间工单并存。判重只查 OPEN 状态（reported/dispatched/in_progress/on_hold），
+     * 所以先把第一条推到 completed 再上报第二条；这恰好覆盖「completed 未验收仍算在修」的口径。
+     */
+    async function prepareTwoWorkOrders() {
+      const { space, seats } = await createSpaceWithSeats(2);
+      const first = await service.report(1, {
+        title: '灯管损坏', category: 'electrical', targetType: 'space', spaceId: space.id,
+      });
+      await service.dispatch(first.id, 99, 1);
+      await service.startWork(first.id, 99);
+      await service.complete(first.id, 99, { resolutionNote: '已修复并测试通过' });
+
+      const second = await service.report(1, {
+        title: '水管漏水', category: 'plumbing', targetType: 'space', spaceId: space.id,
+      });
+      await service.dispatch(second.id, 99, 1);
+      await service.startWork(second.id, 99);
+      await service.complete(second.id, 99, { resolutionNote: '已修复并测试通过' });
+      return { space, seats, first, second };
+    }
+
+    const allMaintenance = async (seats: Seat[]) => {
+      const rows = await seatRepo.findBy({ id: In(seats.map((s) => s.id)) });
+      return rows.every((s) => s.status === 'maintenance');
+    };
+
+    it('先验收的一条不恢复座位；最后一条验收后才恢复', async () => {
+      const { seats, first, second } = await prepareTwoWorkOrders();
+      expect(await allMaintenance(seats)).toBe(true);
+
+      await service.accept(first.id, 1, { rating: 5 });
+      // 第二条仍在维修，座位必须保持下架
+      expect(await allMaintenance(seats)).toBe(true);
+      const logsAfterFirst = await dataSource.getRepository(SeatStatusLog).countBy({ toStatus: 'available' });
+      expect(logsAfterFirst).toBe(0);
+
+      await service.accept(second.id, 1, { rating: 5 });
+      const rows = await seatRepo.findBy({ id: In(seats.map((s) => s.id)) });
+      expect(rows.every((s) => s.status === 'available' && s.statusSource === 'M3')).toBe(true);
+    });
+
+    it('同空间另一条已取消时不阻塞恢复', async () => {
+      const { seats, first, second } = await prepareTwoWorkOrders();
+      // 第二条取消（回到 reported 后可取消），只剩第一条在修
+      await woRepo.update(second.id, { status: 'reported' });
+      await service.cancel(second.id, 1, { reason: '重复上报，撤销' });
+
+      await service.accept(first.id, 1, { rating: 5 });
+      const rows = await seatRepo.findBy({ id: In(seats.map((s) => s.id)) });
+      expect(rows.every((s) => s.status === 'available')).toBe(true);
+    });
   });
 });

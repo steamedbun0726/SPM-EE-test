@@ -1330,8 +1330,26 @@ export class WorkOrdersService {
     return saved;
   }
 
-  /** 按工单记录的座位清单精确恢复；旧数据无清单时回退到整空间恢复 */
+  /**
+   * 按工单记录的座位清单精确恢复；旧数据无清单时回退到整空间恢复。
+   *
+   * C-3.1（多工单并存）：同空间仍有其他未结工单时不得恢复。公共层的
+   * restoreAfterMaintenance 会把该空间所有 maintenance 座位无条件放回 available，
+   * 两条工单并存时先验收的一条会误放仍在修的座位。判定口径与
+   * docs/public-contracts.md 一致：由 WF-5（本服务）保证「最后一条验收后才恢复」。
+   * completed 未验收仍算在修，只有 accepted/cancelled/merged 是终态。
+   */
   private async restoreSeats(wo: WorkOrder, operatorId: number, reason: string): Promise<number> {
+    if (wo.spaceId != null) {
+      const stillOpen = await this.workOrderRepo.count({
+        where: {
+          spaceId: wo.spaceId,
+          id: Not(wo.id),
+          status: In([...OPEN_WORK_ORDER_STATUSES, 'completed' as WorkOrderStatus]),
+        },
+      });
+      if (stillOpen > 0) return 0;
+    }
     const ids = this.parseSeatIds(wo.seatIds);
     if (ids.length) {
       return this.seatStateService.restoreSeatsAfterMaintenance(ids, wo.id, operatorId, reason);
