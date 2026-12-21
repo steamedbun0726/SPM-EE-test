@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Bell, HomeFilled, OfficeBuilding, Reading, Setting, Tools, User } from '@element-plus/icons-vue'
+import { Bell, ChatDotRound, HomeFilled, OfficeBuilding, Reading, Setting, Tools, User } from '@element-plus/icons-vue'
 import type { Component } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { listNotifications, markRead, markAllRead } from '@/api/admin'
@@ -23,6 +23,7 @@ interface MenuItem {
 
 const iconMap: Record<string, Component> = {
   HomeFilled,
+  ChatDotRound,
   Reading,
   OfficeBuilding,
   Tools,
@@ -31,6 +32,12 @@ const iconMap: Record<string, Component> = {
 
 // 主菜单：按模块聚合子页面，审批/派单/维修入口按权限动态追加
 const menuItems = computed<MenuItem[]>(() => {
+  // 在线咨询：运营/管理员额外挂载工单处理入口
+  const consultChildren = [{ path: '/consult', title: '在线咨询' }]
+  if (auth.roles.some((r) => ['admin', 'room_admin', 'ops'].includes(r))) {
+    consultChildren.push({ path: '/consult/queue', title: '咨询工单' })
+  }
+
   const m1Children = [
     { path: '/m1', title: '座位搜索' },
     { path: '/m1/my', title: '我的预约' },
@@ -73,6 +80,7 @@ const menuItems = computed<MenuItem[]>(() => {
 
   return [
     { path: '/home', title: '首页', icon: 'HomeFilled' },
+    { path: '/consult', title: '在线咨询', icon: 'ChatDotRound', children: consultChildren },
     {
       path: '/m1',
       title: '自习座位',

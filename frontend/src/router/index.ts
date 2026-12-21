@@ -26,6 +26,18 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '首页' },
       },
       {
+        path: 'consult',
+        name: 'consult',
+        component: () => import('@/views/consult/ConsultChat.vue'),
+        meta: { title: '在线咨询', description: 'WF-1 在线咨询：问答 / 转人工 / 会话记录' },
+      },
+      {
+        path: 'consult/queue',
+        name: 'consult-queue',
+        component: () => import('@/views/consult/TicketQueue.vue'),
+        meta: { title: '咨询工单', description: 'WF-1 咨询工单：回复 / 结单（运营与管理员）' },
+      },
+      {
         path: 'm1',
         name: 'm1',
         component: () => import('@/views/m1/SeatSearch.vue'),
