@@ -216,7 +216,16 @@ export class ReservationsService {
       endHour,
       status: 'booked',
     });
-    return this.resvRepo.save(resv);
+    try {
+      return await this.resvRepo.save(resv);
+    } catch (e) {
+      // 并发下两个请求可能同时通过上面的冲突检查，由数据库部分唯一索引兜底：
+      // 只允许一笔写入，另一笔转换为 409 而不是 500。
+      if (this.isUniqueViolation(e)) {
+        throw new ConflictException('该座位该时段已被预约');
+      }
+      throw e;
+    }
   }
 
   // ===== 签到 =====
@@ -310,7 +319,14 @@ export class ReservationsService {
     old.checkInCode = '';
     old.remindBeforeSent = false;
     old.remindAfterSent = false;
-    return this.resvRepo.save(old);
+    try {
+      return await this.resvRepo.save(old);
+    } catch (e) {
+      if (this.isUniqueViolation(e)) {
+        throw new ConflictException('该座位该时段已被预约');
+      }
+      throw e;
+    }
   }
 
   // ===== 动态码 / 统计 =====
@@ -503,6 +519,24 @@ export class ReservationsService {
     if (startHour < 0 || endHour > 24 || startHour >= endHour) {
       throw new BadRequestException('预约时段不合法');
     }
+  }
+
+  /** 数据库唯一约束冲突（SQLite / PostgreSQL 的错误码或消息） */
+  private isUniqueViolation(e: unknown): boolean {
+    const err = e as {
+      code?: string;
+      message?: string;
+      driverError?: { code?: string; message?: string };
+    };
+    const code = err?.code ?? err?.driverError?.code ?? '';
+    const message = `${err?.message ?? ''} ${err?.driverError?.message ?? ''}`;
+    return (
+      code === 'SQLITE_CONSTRAINT' ||
+      code === 'SQLITE_CONSTRAINT_UNIQUE' ||
+      code === '23505' ||
+      /UNIQUE constraint failed/i.test(message) ||
+      /duplicate key value/i.test(message)
+    );
   }
 
   /** 解析 HH:mm → 小时数（如 '08:00' → 8） */
