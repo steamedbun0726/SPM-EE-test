@@ -48,6 +48,7 @@ describe('M1 自习座位预约（ReservationsService，sqljs 内存库）', () 
   let seatRepo: Repository<Seat>;
   let spaceRepo: Repository<Space>;
   let configRepo: Repository<SystemConfig>;
+  let violRepo: Repository<Violation>;
 
   // 测试基础数据（beforeAll 建一次，beforeEach 只清预约/整教室申请）
   let libSpace: Space;
@@ -94,6 +95,7 @@ describe('M1 自习座位预约（ReservationsService，sqljs 内存库）', () 
     seatRepo = moduleRef.get(getRepositoryToken(Seat));
     spaceRepo = moduleRef.get(getRepositoryToken(Space));
     configRepo = moduleRef.get(getRepositoryToken(SystemConfig));
+    violRepo = moduleRef.get(getRepositoryToken(Violation));
 
     libSpace = await spaceRepo.save(
       spaceRepo.create({
@@ -157,6 +159,7 @@ describe('M1 自习座位预约（ReservationsService，sqljs 内存库）', () 
     await resvRepo.clear();
     await roomReqRepo.clear();
     await configRepo.clear();
+    await violRepo.clear();
   });
 
   it('冲突检测：同座位重叠时段拒绝，非重叠时段放行，搜索结果随之减少', async () => {
@@ -355,6 +358,68 @@ describe('M1 自习座位预约（ReservationsService，sqljs 内存库）', () 
 
     // 活跃预约再 rebook → 拒绝
     await expect(service.rebook(USER1, reb.id)).rejects.toThrow(ConflictException);
+  });
+
+  it('违约限制：当月违约未达上限时放行（B-2）', async () => {
+    const date = tomorrowStr();
+    for (let i = 0; i < 2; i++) {
+      await violRepo.save(
+        violRepo.create({ userId: USER1, reservationId: null, type: 'no_show', reason: '测试违约' }),
+      );
+    }
+    const r = await service.bookSeat(USER1, { seatId: libSeats[0].id, date, startHour: 9, endHour: 10 });
+    expect(r.status).toBe('booked');
+  });
+
+  it('违约限制：达到上限拒绝并给出剩余天数，参数可配（B-2）', async () => {
+    const date = tomorrowStr();
+    for (let i = 0; i < 3; i++) {
+      await violRepo.save(
+        violRepo.create({ userId: USER1, reservationId: null, type: 'no_show', reason: '测试违约' }),
+      );
+    }
+
+    let err: Error | undefined;
+    try {
+      await service.bookSeat(USER1, { seatId: libSeats[0].id, date, startHour: 9, endHour: 10 });
+    } catch (e) {
+      err = e as Error;
+    }
+    expect(err).toBeInstanceOf(ForbiddenException);
+    expect(err?.message).toContain('本月违约 3 次已达上限');
+    expect(err?.message).toMatch(/7 天后可再次预约/);
+
+    // 其他用户不受影响
+    const ok = await service.bookSeat(USER2, { seatId: libSeats[1].id, date, startHour: 9, endHour: 10 });
+    expect(ok.status).toBe('booked');
+
+    // 参数可调：上限 2、禁约 5 天（不是硬编码）
+    await configRepo.save(configRepo.create({ key: 'maxViolationsPerMonth', value: '2' }));
+    await configRepo.save(configRepo.create({ key: 'violationBanDays', value: '5' }));
+    let err2: Error | undefined;
+    try {
+      await service.bookSeat(USER1, { seatId: libSeats[0].id, date, startHour: 11, endHour: 12 });
+    } catch (e) {
+      err2 = e as Error;
+    }
+    expect(err2).toBeInstanceOf(ForbiddenException);
+    expect(err2?.message).toMatch(/5 天后可再次预约/);
+  });
+
+  it('违约限制：跨月后重新计数，可再次预约（B-2）', async () => {
+    const date = tomorrowStr();
+    const lastMonth = new Date();
+    lastMonth.setMonth(lastMonth.getMonth() - 1, 15);
+
+    for (let i = 0; i < 3; i++) {
+      const v = await violRepo.save(
+        violRepo.create({ userId: USER1, reservationId: null, type: 'no_show', reason: '上个月违约' }),
+      );
+      await violRepo.update(v.id, { createdAt: lastMonth });
+    }
+
+    const r = await service.bookSeat(USER1, { seatId: libSeats[0].id, date, startHour: 9, endHour: 10 });
+    expect(r.status).toBe('booked');
   });
 
   it('stats：按空间统计 bookingCount / noShowCount / checkedInCount', async () => {
