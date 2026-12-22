@@ -225,9 +225,16 @@ export class ReservationsService {
   async checkIn(userId: number, reservationId: number, code: string): Promise<Reservation> {
     const resv = await this.resvRepo.findOneBy({ id: reservationId, userId });
     if (!resv) throw new NotFoundException('预约不存在');
-    if (resv.status !== 'booked') throw new ConflictException('当前状态不可签到');
 
     const expected = this.getDynamicCode(resv.spaceId, resv.date).code;
+
+    // 幂等：已签到的预约重复签到，校验签到码后直接返回，不重写状态与签到时间
+    if (resv.status === 'checked_in') {
+      if (code !== expected) throw new BadRequestException('签到码错误');
+      return resv;
+    }
+
+    if (resv.status !== 'booked') throw new ConflictException('当前状态不可签到');
     if (code !== expected) throw new BadRequestException('签到码错误');
 
     resv.status = 'checked_in';
