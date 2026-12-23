@@ -272,4 +272,32 @@ describe('M2 整教室预约与审批', () => {
     await service.reject(rejectedReq.id, APPROVER1, { comment: '不批准' });
     await expect(service.cancel(REQUESTER, rejectedReq.id)).rejects.toBeInstanceOf(BadRequestException);
   });
+
+  it('只读查询：findApprovedConflict 只返回已通过且时段重叠的申请（B-4）', async () => {
+    const { space } = await seedSpace();
+    const req = await service.apply(REQUESTER, {
+      spaceId: space.id,
+      date: '2099-05-03',
+      startHour: 9,
+      endHour: 12,
+    });
+
+    // 尚未审批通过：不构成占用
+    expect(await service.findApprovedConflict(space.id, '2099-05-03', 10, 11)).toBeNull();
+
+    await service.approve(req.id, APPROVER1, { approverName: '陈审批' });
+    await service.approve(req.id, APPROVER2, { approverName: '王老师' });
+
+    const hit = await service.findApprovedConflict(space.id, '2099-05-03', 10, 11);
+    expect(hit?.id).toBe(req.id);
+
+    // 不重叠时段不返回
+    expect(await service.findApprovedConflict(space.id, '2099-05-03', 13, 14)).toBeNull();
+    // 其他日期不返回
+    expect(await service.findApprovedConflict(space.id, '2099-05-04', 10, 11)).toBeNull();
+    // 非法时段抛出 400
+    await expect(service.findApprovedConflict(space.id, '2099-05-03', 12, 12)).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+  });
 });

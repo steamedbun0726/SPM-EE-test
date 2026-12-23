@@ -249,6 +249,39 @@ export class RoomRequestsService {
     return this.requestRepo.find({ where, order: { id: 'DESC' } });
   }
 
+  /**
+   * 只读查询（B-4）：某教室某时段是否已被审批通过的整教室申请占用。
+   * 供 WF-1 咨询 / WF-6 统计调用；有冲突返回该申请，无冲突返回 null。
+   */
+  async findApprovedConflict(
+    spaceId: number,
+    date: string,
+    startHour: number,
+    endHour: number,
+  ): Promise<RoomBookingRequest | null> {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      throw new BadRequestException('date 需为 YYYY-MM-DD 格式');
+    }
+    if (
+      !Number.isInteger(startHour) ||
+      !Number.isInteger(endHour) ||
+      startHour < 0 ||
+      endHour > 24 ||
+      startHour >= endHour
+    ) {
+      throw new BadRequestException('时段不合法');
+    }
+    return this.requestRepo
+      .createQueryBuilder('r')
+      .where('r.spaceId = :spaceId', { spaceId })
+      .andWhere('r.date = :date', { date })
+      .andWhere('r.status = :status', { status: 'approved' })
+      .andWhere('r.startHour < :endHour', { endHour })
+      .andWhere('r.endHour > :startHour', { startHour })
+      .orderBy('r.id', 'ASC')
+      .getOne();
+  }
+
   /** 审批队列（待审批） */
   async listPending() {
     return this.requestRepo.find({ where: { status: 'pending' }, order: { id: 'ASC' } });

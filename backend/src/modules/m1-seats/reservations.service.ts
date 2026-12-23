@@ -9,6 +9,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import QRCode = require('qrcode');
 import { Between, FindOptionsWhere, In, Repository } from 'typeorm';
 import { Reservation, ReservationStatus } from '../../database/entities/reservation.entity';
+import { Violation } from '../../database/entities/violation.entity';
 import { RoomBookingRequest } from '../../database/entities/room-booking-request.entity';
 import { Seat } from '../../database/entities/seat.entity';
 import { Space, SpaceType } from '../../database/entities/space.entity';
@@ -132,6 +133,7 @@ const HISTORY_PAGE_SIZE = 10;
 export class ReservationsService {
   constructor(
     @InjectRepository(Reservation) private readonly resvRepo: Repository<Reservation>,
+    @InjectRepository(Violation) private readonly violRepo: Repository<Violation>,
     @InjectRepository(RoomBookingRequest) private readonly roomReqRepo: Repository<RoomBookingRequest>,
     @InjectRepository(Seat) private readonly seatRepo: Repository<Seat>,
     @InjectRepository(Space) private readonly spaceRepo: Repository<Space>,
@@ -198,6 +200,8 @@ export class ReservationsService {
       throw new BadRequestException(`单次预约时长不能超过 ${maxHours} 小时`);
     }
 
+    await this.assertNotViolationBanned(userId);
+
     const seat = await this.spacesService.findSeatById(seatId); // 不存在抛 404
     if (!seat.isActive || seat.status !== 'available') {
       throw new ConflictException('该座位当前不可预约');
@@ -256,7 +260,16 @@ export class ReservationsService {
       endHour,
       status: 'booked',
     });
-    return this.resvRepo.save(resv);
+    try {
+      return await this.resvRepo.save(resv);
+    } catch (e) {
+      // 并发下两个请求可能同时通过上面的冲突检查，由数据库部分唯一索引兜底：
+      // 只允许一笔写入，另一笔转换为 409 而不是 500。
+      if (this.isUniqueViolation(e)) {
+        throw new ConflictException('该座位该时段已被预约');
+      }
+      throw e;
+    }
   }
 
   // ===== 签到 =====
@@ -265,9 +278,16 @@ export class ReservationsService {
   async checkIn(userId: number, reservationId: number, code: string): Promise<Reservation> {
     const resv = await this.resvRepo.findOneBy({ id: reservationId, userId });
     if (!resv) throw new NotFoundException('预约不存在');
-    if (resv.status !== 'booked') throw new ConflictException('当前状态不可签到');
 
     const expected = this.getDynamicCode(resv.spaceId, resv.date).code;
+
+    // 幂等：已签到的预约重复签到，校验签到码后直接返回，不重写状态与签到时间
+    if (resv.status === 'checked_in') {
+      if (code !== expected) throw new BadRequestException('签到码错误');
+      return resv;
+    }
+
+    if (resv.status !== 'booked') throw new ConflictException('当前状态不可签到');
     if (code !== expected) throw new BadRequestException('签到码错误');
 
     resv.status = 'checked_in';
@@ -331,6 +351,8 @@ export class ReservationsService {
       throw new BadRequestException(`单次预约时长不能超过 ${maxHours} 小时`);
     }
 
+    await this.assertNotViolationBanned(userId);
+
     const seat = await this.spacesService.findSeatById(old.seatId);
     if (!seat.isActive || seat.status !== 'available') {
       throw new ConflictException('该座位当前不可预约');
@@ -350,7 +372,14 @@ export class ReservationsService {
     old.checkInCode = '';
     old.remindBeforeSent = false;
     old.remindAfterSent = false;
-    return this.resvRepo.save(old);
+    try {
+      return await this.resvRepo.save(old);
+    } catch (e) {
+      if (this.isUniqueViolation(e)) {
+        throw new ConflictException('该座位该时段已被预约');
+      }
+      throw e;
+    }
   }
 
   // ===== 动态码 / 统计 =====
@@ -600,6 +629,55 @@ export class ReservationsService {
     if (startHour < 0 || endHour > 24 || startHour >= endHour) {
       throw new BadRequestException('预约时段不合法');
     }
+  }
+
+  /** 数据库唯一约束冲突（SQLite / PostgreSQL 的错误码或消息） */
+  private isUniqueViolation(e: unknown): boolean {
+    const err = e as {
+      code?: string;
+      message?: string;
+      driverError?: { code?: string; message?: string };
+    };
+    const code = err?.code ?? err?.driverError?.code ?? '';
+    const message = `${err?.message ?? ''} ${err?.driverError?.message ?? ''}`;
+    return (
+      code === 'SQLITE_CONSTRAINT' ||
+      code === 'SQLITE_CONSTRAINT_UNIQUE' ||
+      code === '23505' ||
+      /UNIQUE constraint failed/i.test(message) ||
+      /duplicate key value/i.test(message)
+    );
+  }
+
+  /**
+   * 违约限制（B-2）：统计该用户当月违约次数，达到 maxViolationsPerMonth（默认 3）后禁止预约。
+   * 禁止时长为 violationBanDays（默认 7）天，从当月最近一次违约起算；跨月重新计数。
+   * 两个参数均从系统配置读取，缺省时使用默认值。
+   */
+  private async assertNotViolationBanned(userId: number): Promise<void> {
+    const maxViolations = await this.configService.getInt('maxViolationsPerMonth', 3);
+    const banDays = await this.configService.getInt('violationBanDays', 7);
+    if (maxViolations <= 0 || banDays <= 0) return;
+
+    const now = new Date();
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+    const nextMonthStart = new Date(now.getFullYear(), now.getMonth() + 1, 1).getTime();
+
+    const violations = await this.violRepo.find({ where: { userId } });
+    const inMonth = violations.filter((v) => {
+      const t = new Date(v.createdAt).getTime();
+      return t >= monthStart && t < nextMonthStart;
+    });
+    if (inMonth.length < maxViolations) return;
+
+    const latest = inMonth.reduce((max, v) => Math.max(max, new Date(v.createdAt).getTime()), 0);
+    const banUntil = latest + banDays * 24 * 3600 * 1000;
+    if (now.getTime() >= banUntil) return;
+
+    const daysLeft = Math.ceil((banUntil - now.getTime()) / (24 * 3600 * 1000));
+    throw new ForbiddenException(
+      `本月违约 ${inMonth.length} 次已达上限，${daysLeft} 天后可再次预约`,
+    );
   }
 
   /** 解析 HH:mm → 小时数（如 '08:00' → 8） */
