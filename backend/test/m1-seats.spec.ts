@@ -11,6 +11,7 @@ import { RoomBookingRequest } from '../src/database/entities/room-booking-reques
 import { SystemConfig } from '../src/database/entities/system-config.entity';
 import { SeatStatusLog } from '../src/database/entities/seat-status-log.entity';
 import { InitSchema1780000000000 } from '../src/database/migrations/1780000000000-init-schema';
+import { ReservationActiveSlot1780000000001 } from '../src/database/migrations/1780000000001-reservation-active-slot';
 import { ReservationsService } from '../src/modules/m1-seats/reservations.service';
 import QRCode = require('qrcode');
 import { SpacesService } from '../src/shared/spaces/spaces.service';
@@ -48,6 +49,7 @@ describe('M1 自习座位预约（ReservationsService，sqljs 内存库）', () 
   let seatRepo: Repository<Seat>;
   let spaceRepo: Repository<Space>;
   let configRepo: Repository<SystemConfig>;
+  let seatLogRepo: Repository<SeatStatusLog>;
 
   // 测试基础数据（beforeAll 建一次，beforeEach 只清预约/整教室申请）
   let libSpace: Space;
@@ -64,7 +66,7 @@ describe('M1 自习座位预约（ReservationsService，sqljs 内存库）', () 
           type: 'sqljs',
           autoSave: false,
           migrationsRun: true,
-          migrations: [InitSchema1780000000000],
+          migrations: [InitSchema1780000000000, ReservationActiveSlot1780000000001],
           entities: [
             Reservation,
             Violation,
@@ -94,6 +96,7 @@ describe('M1 自习座位预约（ReservationsService，sqljs 内存库）', () 
     seatRepo = moduleRef.get(getRepositoryToken(Seat));
     spaceRepo = moduleRef.get(getRepositoryToken(Space));
     configRepo = moduleRef.get(getRepositoryToken(SystemConfig));
+    seatLogRepo = moduleRef.get(getRepositoryToken(SeatStatusLog));
 
     libSpace = await spaceRepo.save(
       spaceRepo.create({
@@ -219,6 +222,50 @@ describe('M1 自习座位预约（ReservationsService，sqljs 内存库）', () 
     // 同空间同日：另一座位动态码一致（空间内共享码）
     const r2 = await service.bookSeat(USER1, { seatId: libSeats[3].id, date, startHour: 10, endHour: 12 });
     expect(service.getDynamicCode(r2.spaceId, r2.date).code).toBe(code);
+  });
+
+  it('签到幂等：重复签到返回成功且不重写状态与时间（B-3）', async () => {
+    const date = tomorrowStr();
+    const seat = libSeats[4];
+    const r = await service.bookSeat(USER1, { seatId: seat.id, date, startHour: 10, endHour: 12 });
+
+    const { code } = service.getDynamicCode(r.spaceId, r.date);
+    const first = await service.checkIn(USER1, r.id, code);
+    const firstAt = first.checkInAt!.getTime();
+    const logCount = await seatLogRepo.count();
+
+    // 间隔后再签一次：状态、签到时间、签到码都不应变化
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const second = await service.checkIn(USER1, r.id, code);
+    expect(second.status).toBe('checked_in');
+    expect(second.checkInAt!.getTime()).toBe(firstAt);
+    expect(second.checkInCode).toBe(code);
+
+    const rows = await resvRepo.findBy({ id: r.id });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].status).toBe('checked_in');
+    expect(rows[0].checkInAt!.getTime()).toBe(firstAt);
+    expect(await seatLogRepo.count()).toBe(logCount);
+  });
+
+  it('签到：错误签到码仍返回 400 且不改变预约状态（B-3）', async () => {
+    const date = tomorrowStr();
+    const seat = libSeats[5];
+    const r = await service.bookSeat(USER1, { seatId: seat.id, date, startHour: 10, endHour: 12 });
+
+    await expect(service.checkIn(USER1, r.id, 'WRONG-CODE')).rejects.toThrow(BadRequestException);
+
+    const fresh = await resvRepo.findOneBy({ id: r.id });
+    expect(fresh!.status).toBe('booked');
+    expect(fresh!.checkInAt).toBeNull();
+    expect(fresh!.checkInCode).toBe('');
+
+    // 已签到的预约用错误码再签：仍是 400，状态不变
+    const { code } = service.getDynamicCode(r.spaceId, r.date);
+    await service.checkIn(USER1, r.id, code);
+    await expect(service.checkIn(USER1, r.id, 'WRONG-CODE')).rejects.toThrow(BadRequestException);
+    const done = await resvRepo.findOneBy({ id: r.id });
+    expect(done!.status).toBe('checked_in');
   });
 
   it('M2 冲突：approved 整教室预约使该空间该时段座位不可约，非重叠时段不受影响', async () => {
@@ -355,6 +402,68 @@ describe('M1 自习座位预约（ReservationsService，sqljs 内存库）', () 
 
     // 活跃预约再 rebook → 拒绝
     await expect(service.rebook(USER1, reb.id)).rejects.toThrow(ConflictException);
+  });
+
+  it('并发预约：同一座位同一时段只成功一笔，另一笔 409，库中仅 1 条 booked（B-1 / M1-04）', async () => {
+    const date = tomorrowStr();
+    const seat = libSeats[7];
+
+    const results = await Promise.allSettled([
+      service.bookSeat(USER1, { seatId: seat.id, date, startHour: 9, endHour: 10 }),
+      service.bookSeat(USER2, { seatId: seat.id, date, startHour: 9, endHour: 10 }),
+    ]);
+
+    const ok = results.filter((r) => r.status === 'fulfilled');
+    const failed = results.filter((r) => r.status === 'rejected');
+    expect(ok).toHaveLength(1);
+    expect(failed).toHaveLength(1);
+    expect((failed[0] as PromiseRejectedResult).reason).toBeInstanceOf(ConflictException);
+    expect(
+      await resvRepo.countBy({ seatId: seat.id, date, startHour: 9, status: 'booked' }),
+    ).toBe(1);
+  });
+
+  it('数据库兜底：前置冲突检查同时放行时，唯一索引仍挡住第二笔（B-1）', async () => {
+    const date = tomorrowStr();
+    const seat = libSeats[8];
+
+    // 模拟两个请求同时通过前置冲突检查：绕过应用层检查，直接施压数据库保护
+    const svc = service as unknown as { hasConflict: (...args: unknown[]) => Promise<boolean> };
+    const original = svc.hasConflict.bind(service);
+    svc.hasConflict = async () => false;
+    try {
+      const results = await Promise.allSettled([
+        service.bookSeat(USER1, { seatId: seat.id, date, startHour: 10, endHour: 11 }),
+        service.bookSeat(USER2, { seatId: seat.id, date, startHour: 10, endHour: 11 }),
+      ]);
+      const ok = results.filter((r) => r.status === 'fulfilled');
+      const failed = results.filter((r) => r.status === 'rejected');
+      expect(ok).toHaveLength(1);
+      expect(failed).toHaveLength(1);
+      expect((failed[0] as PromiseRejectedResult).reason).toBeInstanceOf(ConflictException);
+      expect(
+        await resvRepo.countBy({ seatId: seat.id, date, startHour: 10, status: 'booked' }),
+      ).toBe(1);
+    } finally {
+      svc.hasConflict = original;
+    }
+  });
+
+  it('取消后释放槽位：他人可再次预约同一座位同一时段（部分唯一索引）', async () => {
+    const date = tomorrowStr();
+    const seat = libSeats[9];
+
+    const first = await service.bookSeat(USER1, {
+      seatId: seat.id,
+      date,
+      startHour: 15,
+      endHour: 16,
+    });
+    await service.cancel(USER1, first.id);
+
+    const again = await service.bookSeat(USER2, { seatId: seat.id, date, startHour: 15, endHour: 16 });
+    expect(again.status).toBe('booked');
+    expect(await resvRepo.countBy({ seatId: seat.id, date, startHour: 15, status: 'booked' })).toBe(1);
   });
 
   it('stats：按空间统计 bookingCount / noShowCount / checkedInCount', async () => {
