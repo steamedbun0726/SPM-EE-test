@@ -28,6 +28,7 @@ import { SystemConfig } from '../src/database/entities/system-config.entity';
 import { RoomBookingRequest } from '../src/database/entities/room-booking-request.entity';
 import { ApprovalRecord } from '../src/database/entities/approval-record.entity';
 import { WorkOrder } from '../src/database/entities/work-order.entity';
+import { WorkOrderEvent } from '../src/database/entities/work-order-event.entity';
 
 /**
  * 跨模块集成回归（阶段 6）：
@@ -76,6 +77,7 @@ describe('跨模块集成回归（M2→M1 / M3→M1 / 来源追溯）', () => {
             RoomBookingRequest,
             ApprovalRecord,
             WorkOrder,
+            WorkOrderEvent,
           ],
           migrations: [InitSchema1780000000000],
         }),
@@ -239,7 +241,8 @@ describe('跨模块集成回归（M2→M1 / M3→M1 / 来源追溯）', () => {
 
     await workOrders.dispatch(wo.id, ASSIGNEE, DISPATCHER);
     await workOrders.startWork(wo.id, ASSIGNEE);
-    await workOrders.complete(wo.id, ASSIGNEE);
+    // M3-17 起 complete 必填维修说明（backend-contracts v1.2 破坏性变更）
+    await workOrders.complete(wo.id, ASSIGNEE, { resolutionNote: '更换灯管并通电测试正常' });
     await workOrders.accept(wo.id, REPORTER, { rating: 5, comment: '已修复' });
 
     const up = await seatRepo.findBy({ spaceId: space.id });

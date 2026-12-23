@@ -14,6 +14,10 @@ export const PERMISSIONS: Array<{ code: string; name: string; description: strin
   { code: 'room.approve', name: '教室审批', description: '审批整教室预约' },
   { code: 'workorder.report', name: '报修上报', description: '上报物业故障' },
   { code: 'workorder.dispatch', name: '工单派单', description: '派单与升级处理' },
+  { code: 'workorder.handle', name: '工单处理', description: '维修员接单、完工' },
+  { code: 'workorder.accept', name: '工单验收', description: '上报人验收与评价' },
+  { code: 'workorder.manage', name: '工单管理', description: '合并、强制处理等管理动作' },
+  { code: 'workorder.stats', name: '工单统计', description: '查看工单统计看板' },
   { code: 'consult.reply', name: '咨询回复', description: '查看咨询工单队列并回复' },
   { code: 'stats.view', name: '运营统计', description: '查看预约与工单统计' },
   { code: 'audit.view', name: '审计查看', description: '查看操作审计日志' },
@@ -34,13 +38,17 @@ export const ROLES: Array<{ code: string; name: string; description: string; per
     permissions: [
       'space.manage', 'seat.manage', 'room.approve', 'consult.reply',
       'stats.view', 'audit.view', 'seat.search', 'workorder.report',
+      'workorder.handle', 'workorder.accept',
     ],
   },
   {
     code: 'ops',
     name: '运营管理员',
-    description: '查看运营统计与审计、查询座位、回复咨询',
-    permissions: ['stats.view', 'audit.view', 'seat.search', 'workorder.report', 'consult.reply'],
+    description: '查看运营统计与审计、查询座位、回复咨询、管理工单',
+    permissions: [
+      'stats.view', 'audit.view', 'seat.search', 'workorder.report', 'consult.reply',
+      'workorder.dispatch', 'workorder.accept', 'workorder.manage', 'workorder.stats',
+    ],
   },
   {
     code: 'approver',
@@ -52,13 +60,13 @@ export const ROLES: Array<{ code: string; name: string; description: string; per
     code: 'maintenance',
     name: '物业维修员',
     description: '接收并处理报修工单',
-    permissions: ['seat.search', 'workorder.report'],
+    permissions: ['seat.search', 'workorder.report', 'workorder.handle'],
   },
   {
     code: 'student',
     name: '学生',
-    description: '预约自习座位、提交教室预约申请、上报故障、在线咨询',
-    permissions: ['seat.search', 'seat.book', 'seat.signin', 'room.apply', 'workorder.report'],
+    description: '预约自习座位、提交教室预约申请、上报故障、验收工单、在线咨询',
+    permissions: ['seat.search', 'seat.book', 'seat.signin', 'room.apply', 'workorder.report', 'workorder.accept'],
   },
 ];
 
