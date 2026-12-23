@@ -20,6 +20,7 @@ import { Space } from '../src/database/entities/space.entity';
 import { Seat } from '../src/database/entities/seat.entity';
 import { SeatStatusLog } from '../src/database/entities/seat-status-log.entity';
 import { Reservation } from '../src/database/entities/reservation.entity';
+import { Violation } from '../src/database/entities/violation.entity';
 import { RoomBookingRequest } from '../src/database/entities/room-booking-request.entity';
 import { ApprovalRecord } from '../src/database/entities/approval-record.entity';
 import { WorkOrder } from '../src/database/entities/work-order.entity';
@@ -72,7 +73,7 @@ describe('WF-1 咨询', () => {
           entities: [
             User, Role, Permission,
             Space, Seat, SeatStatusLog,
-            Reservation, RoomBookingRequest, ApprovalRecord, WorkOrder,
+            Reservation, Violation, RoomBookingRequest, ApprovalRecord, WorkOrder,
             Notification, AuditLog, SystemConfig,
             ConsultTicket, ConsultMessage,
           ],
