@@ -9,6 +9,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import QRCode = require('qrcode');
 import { Between, FindOptionsWhere, In, Repository } from 'typeorm';
 import { Reservation, ReservationStatus } from '../../database/entities/reservation.entity';
+import { Violation } from '../../database/entities/violation.entity';
 import { RoomBookingRequest } from '../../database/entities/room-booking-request.entity';
 import { Seat } from '../../database/entities/seat.entity';
 import { Space, SpaceType } from '../../database/entities/space.entity';
@@ -116,6 +117,7 @@ const HISTORY_PAGE_SIZE = 10;
 export class ReservationsService {
   constructor(
     @InjectRepository(Reservation) private readonly resvRepo: Repository<Reservation>,
+    @InjectRepository(Violation) private readonly violRepo: Repository<Violation>,
     @InjectRepository(RoomBookingRequest) private readonly roomReqRepo: Repository<RoomBookingRequest>,
     @InjectRepository(Seat) private readonly seatRepo: Repository<Seat>,
     @InjectRepository(Space) private readonly spaceRepo: Repository<Space>,
@@ -181,6 +183,8 @@ export class ReservationsService {
     if (endHour - startHour > maxHours) {
       throw new BadRequestException(`单次预约时长不能超过 ${maxHours} 小时`);
     }
+
+    await this.assertNotViolationBanned(userId);
 
     const seat = await this.spacesService.findSeatById(seatId); // 不存在抛 404
     if (!seat.isActive || seat.status !== 'available') {
@@ -306,6 +310,8 @@ export class ReservationsService {
     if (endHour - startHour > maxHours) {
       throw new BadRequestException(`单次预约时长不能超过 ${maxHours} 小时`);
     }
+
+    await this.assertNotViolationBanned(userId);
 
     const seat = await this.spacesService.findSeatById(old.seatId);
     if (!seat.isActive || seat.status !== 'available') {
@@ -543,6 +549,37 @@ export class ReservationsService {
       code === '23505' ||
       /UNIQUE constraint failed/i.test(message) ||
       /duplicate key value/i.test(message)
+    );
+  }
+
+  /**
+   * 违约限制（B-2）：统计该用户当月违约次数，达到 maxViolationsPerMonth（默认 3）后禁止预约。
+   * 禁止时长为 violationBanDays（默认 7）天，从当月最近一次违约起算；跨月重新计数。
+   * 两个参数均从系统配置读取，缺省时使用默认值。
+   */
+  private async assertNotViolationBanned(userId: number): Promise<void> {
+    const maxViolations = await this.configService.getInt('maxViolationsPerMonth', 3);
+    const banDays = await this.configService.getInt('violationBanDays', 7);
+    if (maxViolations <= 0 || banDays <= 0) return;
+
+    const now = new Date();
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+    const nextMonthStart = new Date(now.getFullYear(), now.getMonth() + 1, 1).getTime();
+
+    const violations = await this.violRepo.find({ where: { userId } });
+    const inMonth = violations.filter((v) => {
+      const t = new Date(v.createdAt).getTime();
+      return t >= monthStart && t < nextMonthStart;
+    });
+    if (inMonth.length < maxViolations) return;
+
+    const latest = inMonth.reduce((max, v) => Math.max(max, new Date(v.createdAt).getTime()), 0);
+    const banUntil = latest + banDays * 24 * 3600 * 1000;
+    if (now.getTime() >= banUntil) return;
+
+    const daysLeft = Math.ceil((banUntil - now.getTime()) / (24 * 3600 * 1000));
+    throw new ForbiddenException(
+      `本月违约 ${inMonth.length} 次已达上限，${daysLeft} 天后可再次预约`,
     );
   }
 
