@@ -11,6 +11,7 @@ import { RoomBookingRequest } from '../src/database/entities/room-booking-reques
 import { SystemConfig } from '../src/database/entities/system-config.entity';
 import { SeatStatusLog } from '../src/database/entities/seat-status-log.entity';
 import { InitSchema1780000000000 } from '../src/database/migrations/1780000000000-init-schema';
+import { ReservationActiveSlot1780000000001 } from '../src/database/migrations/1780000000001-reservation-active-slot';
 import { ReservationsService } from '../src/modules/m1-seats/reservations.service';
 import QRCode = require('qrcode');
 import { SpacesService } from '../src/shared/spaces/spaces.service';
@@ -64,7 +65,7 @@ describe('M1 自习座位预约（ReservationsService，sqljs 内存库）', () 
           type: 'sqljs',
           autoSave: false,
           migrationsRun: true,
-          migrations: [InitSchema1780000000000],
+          migrations: [InitSchema1780000000000, ReservationActiveSlot1780000000001],
           entities: [
             Reservation,
             Violation,
@@ -355,6 +356,68 @@ describe('M1 自习座位预约（ReservationsService，sqljs 内存库）', () 
 
     // 活跃预约再 rebook → 拒绝
     await expect(service.rebook(USER1, reb.id)).rejects.toThrow(ConflictException);
+  });
+
+  it('并发预约：同一座位同一时段只成功一笔，另一笔 409，库中仅 1 条 booked（B-1 / M1-04）', async () => {
+    const date = tomorrowStr();
+    const seat = libSeats[7];
+
+    const results = await Promise.allSettled([
+      service.bookSeat(USER1, { seatId: seat.id, date, startHour: 9, endHour: 10 }),
+      service.bookSeat(USER2, { seatId: seat.id, date, startHour: 9, endHour: 10 }),
+    ]);
+
+    const ok = results.filter((r) => r.status === 'fulfilled');
+    const failed = results.filter((r) => r.status === 'rejected');
+    expect(ok).toHaveLength(1);
+    expect(failed).toHaveLength(1);
+    expect((failed[0] as PromiseRejectedResult).reason).toBeInstanceOf(ConflictException);
+    expect(
+      await resvRepo.countBy({ seatId: seat.id, date, startHour: 9, status: 'booked' }),
+    ).toBe(1);
+  });
+
+  it('数据库兜底：前置冲突检查同时放行时，唯一索引仍挡住第二笔（B-1）', async () => {
+    const date = tomorrowStr();
+    const seat = libSeats[8];
+
+    // 模拟两个请求同时通过前置冲突检查：绕过应用层检查，直接施压数据库保护
+    const svc = service as unknown as { hasConflict: (...args: unknown[]) => Promise<boolean> };
+    const original = svc.hasConflict.bind(service);
+    svc.hasConflict = async () => false;
+    try {
+      const results = await Promise.allSettled([
+        service.bookSeat(USER1, { seatId: seat.id, date, startHour: 10, endHour: 11 }),
+        service.bookSeat(USER2, { seatId: seat.id, date, startHour: 10, endHour: 11 }),
+      ]);
+      const ok = results.filter((r) => r.status === 'fulfilled');
+      const failed = results.filter((r) => r.status === 'rejected');
+      expect(ok).toHaveLength(1);
+      expect(failed).toHaveLength(1);
+      expect((failed[0] as PromiseRejectedResult).reason).toBeInstanceOf(ConflictException);
+      expect(
+        await resvRepo.countBy({ seatId: seat.id, date, startHour: 10, status: 'booked' }),
+      ).toBe(1);
+    } finally {
+      svc.hasConflict = original;
+    }
+  });
+
+  it('取消后释放槽位：他人可再次预约同一座位同一时段（部分唯一索引）', async () => {
+    const date = tomorrowStr();
+    const seat = libSeats[9];
+
+    const first = await service.bookSeat(USER1, {
+      seatId: seat.id,
+      date,
+      startHour: 15,
+      endHour: 16,
+    });
+    await service.cancel(USER1, first.id);
+
+    const again = await service.bookSeat(USER2, { seatId: seat.id, date, startHour: 15, endHour: 16 });
+    expect(again.status).toBe('booked');
+    expect(await resvRepo.countBy({ seatId: seat.id, date, startHour: 15, status: 'booked' })).toBe(1);
   });
 
   it('stats：按空间统计 bookingCount / noShowCount / checkedInCount', async () => {
