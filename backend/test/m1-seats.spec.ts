@@ -49,6 +49,7 @@ describe('M1 自习座位预约（ReservationsService，sqljs 内存库）', () 
   let seatRepo: Repository<Seat>;
   let spaceRepo: Repository<Space>;
   let configRepo: Repository<SystemConfig>;
+  let seatLogRepo: Repository<SeatStatusLog>;
 
   // 测试基础数据（beforeAll 建一次，beforeEach 只清预约/整教室申请）
   let libSpace: Space;
@@ -95,6 +96,7 @@ describe('M1 自习座位预约（ReservationsService，sqljs 内存库）', () 
     seatRepo = moduleRef.get(getRepositoryToken(Seat));
     spaceRepo = moduleRef.get(getRepositoryToken(Space));
     configRepo = moduleRef.get(getRepositoryToken(SystemConfig));
+    seatLogRepo = moduleRef.get(getRepositoryToken(SeatStatusLog));
 
     libSpace = await spaceRepo.save(
       spaceRepo.create({
@@ -220,6 +222,50 @@ describe('M1 自习座位预约（ReservationsService，sqljs 内存库）', () 
     // 同空间同日：另一座位动态码一致（空间内共享码）
     const r2 = await service.bookSeat(USER1, { seatId: libSeats[3].id, date, startHour: 10, endHour: 12 });
     expect(service.getDynamicCode(r2.spaceId, r2.date).code).toBe(code);
+  });
+
+  it('签到幂等：重复签到返回成功且不重写状态与时间（B-3）', async () => {
+    const date = tomorrowStr();
+    const seat = libSeats[4];
+    const r = await service.bookSeat(USER1, { seatId: seat.id, date, startHour: 10, endHour: 12 });
+
+    const { code } = service.getDynamicCode(r.spaceId, r.date);
+    const first = await service.checkIn(USER1, r.id, code);
+    const firstAt = first.checkInAt!.getTime();
+    const logCount = await seatLogRepo.count();
+
+    // 间隔后再签一次：状态、签到时间、签到码都不应变化
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const second = await service.checkIn(USER1, r.id, code);
+    expect(second.status).toBe('checked_in');
+    expect(second.checkInAt!.getTime()).toBe(firstAt);
+    expect(second.checkInCode).toBe(code);
+
+    const rows = await resvRepo.findBy({ id: r.id });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].status).toBe('checked_in');
+    expect(rows[0].checkInAt!.getTime()).toBe(firstAt);
+    expect(await seatLogRepo.count()).toBe(logCount);
+  });
+
+  it('签到：错误签到码仍返回 400 且不改变预约状态（B-3）', async () => {
+    const date = tomorrowStr();
+    const seat = libSeats[5];
+    const r = await service.bookSeat(USER1, { seatId: seat.id, date, startHour: 10, endHour: 12 });
+
+    await expect(service.checkIn(USER1, r.id, 'WRONG-CODE')).rejects.toThrow(BadRequestException);
+
+    const fresh = await resvRepo.findOneBy({ id: r.id });
+    expect(fresh!.status).toBe('booked');
+    expect(fresh!.checkInAt).toBeNull();
+    expect(fresh!.checkInCode).toBe('');
+
+    // 已签到的预约用错误码再签：仍是 400，状态不变
+    const { code } = service.getDynamicCode(r.spaceId, r.date);
+    await service.checkIn(USER1, r.id, code);
+    await expect(service.checkIn(USER1, r.id, 'WRONG-CODE')).rejects.toThrow(BadRequestException);
+    const done = await resvRepo.findOneBy({ id: r.id });
+    expect(done!.status).toBe('checked_in');
   });
 
   it('M2 冲突：approved 整教室预约使该空间该时段座位不可约，非重叠时段不受影响', async () => {
