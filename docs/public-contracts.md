@@ -66,6 +66,13 @@ interface JwtUser {
 | 教室占用 | `occupyByRoom(spaceId, requestId: number, seatIds: number[], operatorId: number \| null, reason: string)` | WF-4 |
 | 教室释放 | `releaseRoom(spaceId, requestId, seatIds: number[], operatorId, reason)` | WF-4 |
 | 状态历史 | `history(seatId: number, limit = 50)` | WF-6 / 追溯 |
+| 批量维修下架 | `setSeatsMaintenance(spaceId, workOrderId, seatIds, operatorId, reason)` | WF-5 按座位粒度 |
+| 单座维修下架 | `setSeatMaintenance(spaceId, workOrderId, seatId, operatorId, reason)` | WF-5 按座位粒度 |
+| 批量恢复 | `restoreSeatsAfterMaintenance(spaceId, workOrderId, seatIds, operatorId, reason)` | WF-5 按座位粒度 |
+| 单座恢复 | `restoreSeatAfterMaintenance(spaceId, workOrderId, seatId, operatorId, reason)` | WF-5 按座位粒度 |
+
+> 按空间粒度（`setMaintenance` / `restoreAfterMaintenance`）与按座位粒度（上表四个）并存：
+> 整室维修用前者，局部座位维修用后者。两者都写 `seat_status_logs`，来源均为 `M3`。
 
 约束：
 
@@ -104,8 +111,12 @@ interface JwtUser {
 | WF-2 预约 | `ReservationsService` | `history(userId, { page? })` | 历史分页 |
 | WF-3 签到 | `ReservationsService` | `checkIn(userId, reservationId, code)` | 签到结果 |
 | WF-4 审批 | `RoomRequestsService` | `listMine(userId, { status? })` / `getStatus(...)` | 申请与状态 |
+| WF-4 审批 | `RoomRequestsService` | `findApprovedConflict(spaceId, date, startHour, endHour)` | 已审批通过的占用单或 `null` |
 | WF-5 报修 | `WorkOrdersService` | `listMine(userId, { status? })` / `getStatus(...)` | 工单与状态 |
+| WF-5 报修 | `WorkOrdersService` | `listAll({ spaceId, status })`（判定"是否维修中"用返回 `total > 0`） | 台账分页 |
 | WF-6 统计 | `ReservationsService` | `stats()` / `statsOverview(days)` | 统计聚合 |
+| WF-6 统计 | `WorkOrdersService` | `stats(query)` | 工单统计 |
+| WF-6 统计 | `Wf6StatsService` | `overview(days)` | 跨模块聚合看板 |
 
 写操作（预约、取消、签到、申请、派单）只能由对应工作流的接口发起；咨询模块若要代替用户执行写操作，必须先经用户显式二次确认。
 

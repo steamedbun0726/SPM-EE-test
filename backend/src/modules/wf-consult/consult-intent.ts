@@ -8,6 +8,7 @@ export type ConsultIntent =
   | 'query_seats' // 查可用座位
   | 'query_my_reservations' // 查我的预约
   | 'query_room_requests' // 查我的整教室申请
+  | 'check_room_availability' // 查某教室某时段是否被占用
   | 'query_work_orders' // 查我的报修工单
   | 'howto' // 规则/流程类问题
   | 'book_seat' // 想预约（写操作，需二次确认）
@@ -32,6 +33,7 @@ const INTENT_RULES: Array<{ intent: ConsultIntent; pattern: RegExp }> = [
   { intent: 'book_seat', pattern: /帮我(约|预约|订|预订)|我要(约|预约|预订)|替我(约|预约)|直接约/ },
   { intent: 'query_my_reservations', pattern: /我的(预约|预订|座位)|预约记录|我的预定/ },
   { intent: 'query_room_requests', pattern: /(教室|场地).*(申请|审批)|申请.*(进度|状态)/ },
+  { intent: 'check_room_availability', pattern: /(教室|机房|场地|报告厅).*(能用|可用|空着|空|占用|被占|能不能用)/ },
   { intent: 'query_work_orders', pattern: /工单|报修|维修/ },
   { intent: 'query_seats', pattern: /空座|空位|有座|座位|自习|哪里.*(学|坐)/ },
   { intent: 'howto', pattern: /怎么|如何|规则|流程|开放时间|违约|多久|注意/ },

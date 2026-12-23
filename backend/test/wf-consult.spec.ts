@@ -45,6 +45,7 @@ describe('WF-1 咨询', () => {
   let ticketRepo: Repository<ConsultTicket>;
   let msgRepo: Repository<ConsultMessage>;
   let notifRepo: Repository<Notification>;
+  let roomReqRepo: Repository<RoomBookingRequest>;
 
   const student: JwtUser = {
     userId: 101,
@@ -95,6 +96,7 @@ describe('WF-1 咨询', () => {
     ticketRepo = moduleRef.get(getRepositoryToken(ConsultTicket));
     msgRepo = moduleRef.get(getRepositoryToken(ConsultMessage));
     notifRepo = moduleRef.get(getRepositoryToken(Notification));
+    roomReqRepo = moduleRef.get(getRepositoryToken(RoomBookingRequest));
   });
 
   beforeEach(async () => {
@@ -380,6 +382,65 @@ describe('WF-1 咨询', () => {
 
       const second = await service.ask(student, { content: '我要人工客服' });
       await expect(service.close(second.ticketId, student, { rating: 9 })).rejects.toBeTruthy();
+    });
+  });
+
+  // ===== 教室可用性（接入 WF-4 只读接口） =====
+
+  describe('教室可用性查询', () => {
+    async function createClassroom(): Promise<Space> {
+      return spaceRepo.save(
+        spaceRepo.create({
+          code: 'CLASS-301',
+          name: '普通教室 301',
+          type: 'classroom',
+          openTime: '07:00',
+          closeTime: '22:00',
+        }),
+      );
+    }
+
+    it('该时段无整教室占用时回答可用', async () => {
+      await createClassroom();
+      const r = await service.ask(student, {
+        content: `${tomorrow()} 301教室下午3点到5点能用吗`,
+      });
+
+      expect(r.intent).toBe('check_room_availability');
+      expect((r.data as { occupied: boolean }).occupied).toBe(false);
+      expect(r.answer).toContain('没有整教室占用');
+    });
+
+    it('已被审批通过时说明占用单号', async () => {
+      const room = await createClassroom();
+      await roomReqRepo.save(
+        roomReqRepo.create({
+          requestCode: 'RB-TEST-1',
+          requesterId: student.userId,
+          spaceId: room.id,
+          spaceCode: room.code,
+          spaceName: room.name,
+          date: tomorrow(),
+          startHour: 15,
+          endHour: 17,
+          status: 'approved',
+        }),
+      );
+
+      const r = await service.ask(student, {
+        content: `${tomorrow()} 301教室下午3点到5点能用吗`,
+      });
+
+      expect((r.data as { occupied: boolean }).occupied).toBe(true);
+      expect(r.answer).toContain('RB-TEST-1');
+    });
+
+    it('定位不到教室时列出可选教室', async () => {
+      await createClassroom();
+      const r = await service.ask(student, { content: '机房下午3点能用吗' });
+
+      expect(r.intent).toBe('check_room_availability');
+      expect(r.answer).toContain('没定位到');
     });
   });
 
