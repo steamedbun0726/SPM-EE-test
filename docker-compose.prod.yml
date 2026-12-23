@@ -1,0 +1,99 @@
+# CampusHub 华为云生产编排（单机 2C4G / 同机容器化 PostgreSQL，不买 RDS）
+#
+# 使用方式：
+#   1. cp .env.production.example .env.production && 修改其中的强密码与 JWT_SECRET
+#   2. docker compose --env-file .env.production -f docker-compose.prod.yml up -d --build
+#   3. 验证：curl -fsS http://127.0.0.1/api/health
+#
+# 安全与运维约束：
+#   - 宿主机安全组仅开放 22 / 80 / 443；postgres 与 backend 不映射到宿主机端口
+#   - DB_SYNCHRONIZE 强制 false，表结构由 TypeORM migrationsRun 自动执行
+#   - backend 严格单实例运行（内置 @nestjs/schedule 定时任务无分布式锁）
+#   - 全链路时区统一为 Asia/Shanghai
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: campushub-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DB_USER:-campushub}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in .env.production}
+      POSTGRES_DB: ${DB_NAME:-campushub}
+      TZ: Asia/Shanghai
+      PGTZ: Asia/Shanghai
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - campushub-net
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: campushub-backend
+    restart: unless-stopped
+    env_file:
+      - .env.production
+    environment:
+      NODE_ENV: production
+      TZ: Asia/Shanghai
+      PORT: ${PORT:-3000}
+      DB_TYPE: postgres
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_SYNCHRONIZE: "false"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - campushub-net
+    mem_limit: 1024m
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:' + (process.env.PORT || 3000) + '/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
+
+  nginx:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: campushub-nginx
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+    ports:
+      - "80:80"
+      # 启用 HTTPS 时取消下行注释并挂载证书目录
+      # - "443:443"
+    volumes:
+      - ./deploy/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      # - ./deploy/nginx/certs:/etc/nginx/certs:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - campushub-net
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/healthz >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  pgdata:
+
+networks:
+  campushub-net:
+    driver: bridge
