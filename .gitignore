@@ -8,9 +8,10 @@ backend/data/
 *.sqlite
 *.sqlite3
 
-# 环境变量（保留 .env.example）
+# 环境变量（保留 .env.example 与 .env.production.example）
 .env
 .env.local
+.env.production
 
 # IDE
 .vscode/
