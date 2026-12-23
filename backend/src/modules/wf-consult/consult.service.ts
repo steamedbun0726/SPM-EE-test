@@ -323,6 +323,8 @@ export class ConsultService {
         return this.answerMyReservations(user);
       case 'query_room_requests':
         return this.answerRoomRequests(user);
+      case 'check_room_availability':
+        return this.answerRoomAvailability(content);
       case 'query_work_orders':
         return this.answerWorkOrders(user);
       case 'howto':
@@ -427,6 +429,60 @@ export class ConsultService {
       answer: `你有 ${active.length} 条进行中的预约：${text}。`,
       suggestions: ['今天有空座吗', '预约规则'],
       data: { total: active.length, items },
+    };
+  }
+
+  /**
+   * 查某教室某时段是否被整教室申请占用。
+   * 只读：调用 WF-4 的 findApprovedConflict，不替用户提交申请。
+   */
+  private async answerRoomAvailability(content: string): Promise<AnswerPayload> {
+    const slot = parseSeatSlot(content, new Date());
+    const rooms = await this.spaces.findAll({ type: 'classroom' });
+    if (!rooms.length) {
+      return {
+        answer: '当前没有可预约的教室，请联系管理员登记教室。',
+        suggestions: ['今天有空座吗', '人工'],
+      };
+    }
+
+    // 从问题里提取教室编号/名称关键词，如 "301"、"CLASS-301"
+    const tokens = content.match(/[A-Za-z]{2,}-?\d+|\d{2,4}/g) || [];
+    const matched = rooms.find((r) =>
+      tokens.some(
+        (t) => r.name.includes(t) || r.code.toLowerCase().includes(t.toLowerCase()),
+      ),
+    );
+
+    if (!matched) {
+      const names = rooms
+        .slice(0, 5)
+        .map((r) => `${r.name}（${r.code}）`)
+        .join('、');
+      return {
+        answer: `你说的教室我没定位到。当前可预约的教室有：${names}。可以说「301 教室明天下午3点能用吗」。`,
+        suggestions: [`${rooms[0].name} 明天下午3点能用吗`],
+        data: { total: rooms.length, rooms: rooms.slice(0, 5).map((r) => ({ id: r.id, name: r.name, code: r.code })) },
+      };
+    }
+
+    const conflict = await this.roomRequests.findApprovedConflict(
+      matched.id,
+      slot.date,
+      slot.startHour,
+      slot.endHour,
+    );
+    if (conflict) {
+      return {
+        answer: `${matched.name} 在 ${describeSlot(slot)} 已被申请单 ${conflict.requestCode} 占用，建议换个时段或换教室。`,
+        suggestions: [`${matched.name} 明天上午9点能用吗`, '我的教室申请'],
+        data: { room: { id: matched.id, name: matched.name }, slot, occupied: true },
+      };
+    }
+    return {
+      answer: `${matched.name} 在 ${describeSlot(slot)} 没有整教室占用，可以在「教室申请」提交，审批通过后该室座位会被整体占用。`,
+      suggestions: ['我的教室申请', '预约规则'],
+      data: { room: { id: matched.id, name: matched.name }, slot, occupied: false },
     };
   }
 

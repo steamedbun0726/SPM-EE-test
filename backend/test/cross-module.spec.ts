@@ -6,13 +6,17 @@ import { ConflictException } from '@nestjs/common';
 import { M1SeatsModule } from '../src/modules/m1-seats/m1-seats.module';
 import { M2RoomsModule } from '../src/modules/m2-rooms/m2-rooms.module';
 import { M3MaintenanceModule } from '../src/modules/m3-maintenance/m3-maintenance.module';
+import { WfConsultModule } from '../src/modules/wf-consult/wf-consult.module';
 import { SharedModule } from '../src/shared/shared.module';
 import { InitSchema1780000000000 } from '../src/database/migrations/1780000000000-init-schema';
+import { Wf1Consult1790000000000 } from '../src/database/migrations/1790000000000-wf1-consult';
 
 import { ReservationsService } from '../src/modules/m1-seats/reservations.service';
 import { RoomRequestsService } from '../src/modules/m2-rooms/room-requests.service';
 import { WorkOrdersService } from '../src/modules/m3-maintenance/work-orders.service';
+import { ConsultService } from '../src/modules/wf-consult/consult.service';
 import { SeatStateService } from '../src/shared/spaces/seat-state.service';
+import { JwtUser } from '../src/common/decorators/current-user.decorator';
 
 import { User } from '../src/database/entities/user.entity';
 import { Role } from '../src/database/entities/role.entity';
@@ -29,6 +33,8 @@ import { RoomBookingRequest } from '../src/database/entities/room-booking-reques
 import { ApprovalRecord } from '../src/database/entities/approval-record.entity';
 import { WorkOrder } from '../src/database/entities/work-order.entity';
 import { WorkOrderEvent } from '../src/database/entities/work-order-event.entity';
+import { ConsultTicket } from '../src/database/entities/consult-ticket.entity';
+import { ConsultMessage } from '../src/database/entities/consult-message.entity';
 
 /**
  * 跨模块集成回归（阶段 6）：
@@ -43,6 +49,7 @@ describe('跨模块集成回归（M2→M1 / M3→M1 / 来源追溯）', () => {
   let roomRequests: RoomRequestsService;
   let workOrders: WorkOrdersService;
   let seatState: SeatStateService;
+  let consult: ConsultService;
   let spaceRepo: Repository<Space>;
   let seatRepo: Repository<Seat>;
   let seatLogRepo: Repository<SeatStatusLog>;
@@ -78,13 +85,16 @@ describe('跨模块集成回归（M2→M1 / M3→M1 / 来源追溯）', () => {
             ApprovalRecord,
             WorkOrder,
             WorkOrderEvent,
+            ConsultTicket,
+            ConsultMessage,
           ],
-          migrations: [InitSchema1780000000000],
+          migrations: [InitSchema1780000000000, Wf1Consult1790000000000],
         }),
         SharedModule,
         M1SeatsModule,
         M2RoomsModule,
         M3MaintenanceModule,
+        WfConsultModule,
       ],
     }).compile();
 
@@ -93,6 +103,7 @@ describe('跨模块集成回归（M2→M1 / M3→M1 / 来源追溯）', () => {
     roomRequests = moduleRef.get(RoomRequestsService);
     workOrders = moduleRef.get(WorkOrdersService);
     seatState = moduleRef.get(SeatStateService);
+    consult = moduleRef.get(ConsultService);
     spaceRepo = moduleRef.get(getRepositoryToken(Space));
     seatRepo = moduleRef.get(getRepositoryToken(Seat));
     seatLogRepo = moduleRef.get(getRepositoryToken(SeatStatusLog));
@@ -294,5 +305,79 @@ describe('跨模块集成回归（M2→M1 / M3→M1 / 来源追溯）', () => {
     expect(new Set(sources.map((l) => l.source))).toEqual(new Set(['M2', 'M3']));
     expect(await seatLogRepo.countBy({ spaceId: room.space.id, source: 'M2' })).toBe(2);
     expect(await seatLogRepo.countBy({ spaceId: studio.space.id, source: 'M3' })).toBe(2);
+  });
+
+  describe('WF-1 咨询与跨模块状态联动', () => {
+    const STUDENT: JwtUser = {
+      userId: 101,
+      username: 'cm-student',
+      name: '跨模块学生',
+      roles: ['student'],
+      permissions: ['seat.search', 'seat.book'],
+      department: '',
+    };
+
+    async function createStudyRoom(n: number): Promise<{ space: Space; seats: Seat[] }> {
+      seq += 1;
+      const space = await spaceRepo.save(
+        spaceRepo.create({
+          code: `CM-STUDY-${seq}`,
+          name: `咨询联动自习室 ${seq}`,
+          type: 'study',
+          openTime: '08:00',
+          closeTime: '22:00',
+        }),
+      );
+      const seats: Seat[] = [];
+      for (let i = 1; i <= n; i++) {
+        seats.push(await seatRepo.save(seatRepo.create({ spaceId: space.id, seatNo: `Q${i}` })));
+      }
+      return { space, seats };
+    }
+
+    it('座位维修下架后咨询查不到该座位，恢复后重新出现', async () => {
+      const { space } = await createStudyRoom(2);
+      const ask = () => consult.ask(STUDENT, { content: '2026-12-30 14点到16点有空座吗' });
+
+      const before = await ask();
+      expect((before.data as { total: number }).total).toBe(2);
+
+      await seatState.setMaintenance(space.id, null, null, '跨模块联动测试');
+      const during = await ask();
+      expect((during.data as { total: number }).total).toBe(0);
+      expect(during.answer).toContain('暂无');
+
+      await seatState.restoreAfterMaintenance(space.id, null, null, '联动测试恢复');
+      const after = await ask();
+      expect((after.data as { total: number }).total).toBe(2);
+    });
+
+    it('M2 审批占用后咨询判断该教室时段已被占用', async () => {
+      const room = await createSpaceWithSeats(1);
+      const reqRepo = moduleRef.get<Repository<RoomBookingRequest>>(
+        getRepositoryToken(RoomBookingRequest),
+      );
+      await reqRepo.save(
+        reqRepo.create({
+          requestCode: 'CM-RB-1',
+          requesterId: REQUESTER,
+          spaceId: room.space.id,
+          spaceCode: room.space.code,
+          spaceName: room.space.name,
+          date: '2026-12-30',
+          startHour: 14,
+          endHour: 16,
+          status: 'approved',
+        }),
+      );
+
+      const r = await consult.ask(STUDENT, {
+        content: `${room.space.code} 教室 2026-12-30 14点到16点能用吗`,
+      });
+
+      expect(r.intent).toBe('check_room_availability');
+      expect((r.data as { occupied: boolean }).occupied).toBe(true);
+      expect(r.answer).toContain('CM-RB-1');
+    });
   });
 });
